@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-12 col-lg-8">
+        <div class="card">
+            <div class="card-header bg-white">
+                <h4 class="mb-0">Start Inventory Session</h4>
+            </div>
+            <div class="card-body">
+                <form method="post" action="/sessions" class="row g-3">
+                    <div class="col-12 col-md-6">
+                        <label class="form-label">Campus</label>
+                        <select class="form-select" name="campus" required>
+                            <option value="">Select campus</option>
+                            {% for campus in campuses %}
+                            <option value="{{ campus }}">{{ campus }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-6">
+                        <label class="form-label">Session Type</label>
+                        <select class="form-select" name="session_type" required>
+                            {% for session_type in session_types %}
+                            <option value="{{ session_type }}">{{ session_type }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-6">
+                        <label class="form-label">School Prefix</label>
+                        <input class="form-control" name="school_prefix" placeholder="KES or SES">
+                    </div>
+                    <div class="col-12 col-md-6">
+                        <label class="form-label">Room</label>
+                        <input class="form-control" name="room" placeholder="Room 14 or Storage">
+                    </div>
+                    <div class="col-12 col-md-6">
+                        <label class="form-label">Cart</label>
+                        <input class="form-control" name="cart" placeholder="Cart014-22">
+                    </div>
+                    <div class="col-12 col-md-6">
+                        <label class="form-label">Assigned User</label>
+                        <input class="form-control" name="assigned_user" placeholder="teacher@district.example">
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label">Notes</label>
+                        <textarea class="form-control" name="notes" rows="3" placeholder="Optional session notes"></textarea>
+                    </div>
+                    <div class="col-12">
+                        <div class="alert alert-info mb-0">
+                            Room/cart selection maps to Google Admin OU and Incident IQ location.
+                        </div>
+                    </div>
+                    <div class="col-12 d-grid d-md-flex justify-content-md-end">
+                        <button type="submit" class="btn btn-primary btn-lg px-4">Start Session</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

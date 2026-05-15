@@ -1,0 +1,198 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+    <h3 class="mb-0">Session #{{ session.id }}</h3>
+    <div class="d-flex flex-wrap gap-2">
+        <form method="post" action="/sessions/{{ session.id }}/refresh" class="d-inline">
+            <button class="btn btn-outline-primary btn-sm" type="submit">Refresh Expected Inventory</button>
+        </form>
+        <form method="post" action="/sessions/{{ session.id }}/reconcile" class="d-inline">
+            <button class="btn btn-outline-secondary btn-sm" type="submit">Reconcile Session</button>
+        </form>
+        <a href="/sessions/{{ session.id }}/export" class="btn btn-outline-success btn-sm">Export Session CSV</a>
+        <form method="post" action="/sessions/{{ session.id }}/complete" class="d-inline">
+            <button class="btn btn-success btn-sm" type="submit">Mark Session Complete</button>
+        </form>
+    </div>
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-12 col-lg-3">
+        <div class="card h-100">
+            <div class="card-body">
+                <p class="mb-1"><strong>Campus:</strong> {{ session.campus }}</p>
+                <p class="mb-1"><strong>Type:</strong> {{ session.session_type }}</p>
+                <p class="mb-1"><strong>Prefix:</strong> {{ session.school_prefix or '-' }}</p>
+                <p class="mb-1"><strong>Room:</strong> {{ session.room or '-' }}</p>
+                <p class="mb-1"><strong>Cart:</strong> {{ session.cart or '-' }}</p>
+                <p class="mb-1"><strong>Assigned User:</strong> {{ session.assigned_user or '-' }}</p>
+                <p class="mb-0"><strong>Status:</strong> {{ session.status }}</p>
+            </div>
+        </div>
+    </div>
+    <div class="col-12 col-lg-3">
+        <div class="card h-100">
+            <div class="card-body">
+                <h6 class="text-uppercase text-muted">Google OU</h6>
+                <p class="mb-0 small text-break">{{ session.google_ou_path_display or 'Unmapped - Review' }}</p>
+            </div>
+        </div>
+    </div>
+    <div class="col-12 col-lg-3">
+        <div class="card h-100">
+            <div class="card-body">
+                <h6 class="text-uppercase text-muted">Incident IQ Location</h6>
+                <p class="mb-1">{{ session.incident_iq_location_name or 'Unmapped - Review' }}</p>
+                <p class="mb-0 small text-muted">{{ session.incident_iq_location_id or '-' }}</p>
+            </div>
+        </div>
+    </div>
+    <div class="col-12 col-lg-3">
+        <div class="card h-100">
+            <div class="card-body">
+                <h6 class="text-uppercase text-muted">Reconciliation</h6>
+                <p class="mb-1">Expected: <strong>{{ summary.total_expected }}</strong></p>
+                <p class="mb-1">Scanned: <strong>{{ summary.total_scanned }}</strong></p>
+                <p class="mb-0">Review Needed: <strong>{{ summary.review_needed }}</strong></p>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-12 col-lg-8">
+        <div class="card h-100">
+            <div class="card-header bg-white d-flex justify-content-between align-items-center">
+                <h5 class="mb-0">Expected Inventory</h5>
+                <span class="badge text-bg-primary">{{ summary.total_expected }} expected</span>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-striped table-sm mb-0">
+                    <thead>
+                        <tr>
+                            <th>Source</th>
+                            <th>Device Type</th>
+                            <th>Asset Tag</th>
+                            <th>Serial Number</th>
+                            <th>Current Location / OU</th>
+                            <th>Status</th>
+                            <th>Scan State</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    {% for expected in expected_items %}
+                        <tr>
+                            <td>{{ expected.source_system }}</td>
+                            <td>{{ expected.device_type or '-' }}</td>
+                            <td>{{ expected.asset_tag or '-' }}</td>
+                            <td>{{ expected.serial_number or '-' }}</td>
+                            <td>{{ expected.org_unit_path or expected.location or '-' }}</td>
+                            <td>{{ expected.status or '-' }}</td>
+                            <td>
+                                {% set scan_state = summary.expected_states.get(expected.id, 'Not Scanned') %}
+                                {% if scan_state == 'Present - Matched' %}
+                                    <span class="badge text-bg-success">Present - Matched</span>
+                                {% elif scan_state == 'Missing - Expected' %}
+                                    <span class="badge text-bg-danger">Missing - Expected</span>
+                                {% elif 'Review' in scan_state %}
+                                    <span class="badge text-bg-warning">{{ scan_state }}</span>
+                                {% else %}
+                                    <span class="badge text-bg-secondary">Not Scanned</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% else %}
+                        <tr><td colspan="7" class="text-center py-4 text-muted">No expected inventory loaded.</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+    <div class="col-12 col-lg-4">
+        <div class="card h-100">
+            <div class="card-header bg-white">
+                <h5 class="mb-0">Scan / Enter Device</h5>
+            </div>
+            <div class="card-body">
+                <form method="post" action="/devices/scan/{{ session.id }}" class="row g-3">
+                    <div class="col-12 col-md-4">
+                        <label class="form-label">Device Type</label>
+                        <select name="device_type" class="form-select">
+                            <option value="">Unknown</option>
+                            {% for item in device_types %}
+                            <option value="{{ item }}">{{ item }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-4">
+                        <label class="form-label">Device Role</label>
+                        <input name="device_role" class="form-control" placeholder="Student / Staff / Shared">
+                    </div>
+                    <div class="col-12 col-md-4">
+                        <label class="form-label">Asset Tag</label>
+                        <input name="asset_tag" class="form-control" placeholder="10001">
+                    </div>
+                    <div class="col-12 col-md-4">
+                        <label class="form-label">Serial Number</label>
+                        <input name="serial_number" class="form-control" placeholder="CB12345">
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label">Notes</label>
+                        <textarea name="notes" class="form-control" rows="2"></textarea>
+                    </div>
+                    <div class="col-12 d-grid d-md-flex justify-content-md-end">
+                        <button type="submit" class="btn btn-primary btn-lg px-4">Compare Device</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header bg-white">
+        <h5 class="mb-0">Scanned Devices and Reconciliation</h5>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-striped table-sm mb-0">
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Type</th>
+                    <th>Asset Tag</th>
+                    <th>Serial</th>
+                    <th>Reconciliation</th>
+                    <th>Notes</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for item in session.items %}
+                <tr>
+                    <td>{{ item.id }}</td>
+                    <td>{{ item.device_type or '-' }}</td>
+                    <td>{{ item.asset_tag or '-' }}</td>
+                    <td>{{ item.serial_number or '-' }}</td>
+                    <td>
+                        {% if item.reconciliation_status == 'Present - Matched' %}
+                            <span class="badge text-bg-success">Present - Matched</span>
+                        {% elif item.reconciliation_status == 'Present - Unexpected' %}
+                            <span class="badge text-bg-primary">Present - Unexpected</span>
+                        {% elif item.reconciliation_status == 'Missing - Expected' %}
+                            <span class="badge text-bg-danger">Missing - Expected</span>
+                        {% elif item.reconciliation_status == 'Unknown - Review' %}
+                            <span class="badge text-bg-warning">Unknown - Review</span>
+                        {% else %}
+                            <span class="badge text-bg-danger">{{ item.reconciliation_status }}</span>
+                        {% endif %}
+                    </td>
+                    <td class="small">{{ item.comparison_notes or '-' }}</td>
+                </tr>
+            {% else %}
+                <tr><td colspan="6" class="text-center py-4 text-muted">No devices scanned yet.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

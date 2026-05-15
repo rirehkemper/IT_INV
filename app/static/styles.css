@@ -1,0 +1,46 @@
+:root {
+    --app-ink: #183153;
+    --app-accent: #0d6efd;
+    --app-bg-soft: #f4f7fb;
+    --app-card-border: #dbe3ef;
+}
+
+body {
+    font-family: "Source Sans 3", sans-serif;
+    background: linear-gradient(180deg, #f8fbff 0%, #eef4fb 100%);
+    min-height: 100vh;
+}
+
+.app-navbar {
+    background: linear-gradient(90deg, #10386c 0%, #205493 100%);
+}
+
+.card {
+    border: 1px solid var(--app-card-border);
+    box-shadow: 0 6px 20px rgba(16, 56, 108, 0.08);
+}
+
+.summary-card {
+    background: radial-gradient(circle at top right, #ffffff 0%, var(--app-bg-soft) 100%);
+}
+
+.status-badge {
+    font-size: 0.9rem;
+    padding: 0.5rem 0.7rem;
+}
+
+.table th {
+    white-space: nowrap;
+}
+
+@media (max-width: 992px) {
+    h3,
+    h4,
+    h5 {
+        font-weight: 700;
+    }
+
+    .table {
+        font-size: 0.92rem;
+    }
+}

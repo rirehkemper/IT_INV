@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-12 col-lg-9">
+        <div class="card">
+            <div class="card-header bg-white">
+                <h4 class="mb-0">Select Mapping</h4>
+            </div>
+            <div class="card-body">
+                <p class="text-muted">Multiple location mappings matched your selection. Choose the correct room/cart mapping.</p>
+                <form method="post" action="/sessions/select-mapping" class="row g-3">
+                    <input type="hidden" name="campus" value="{{ campus }}">
+                    <input type="hidden" name="school_prefix" value="{{ school_prefix or '' }}">
+                    <input type="hidden" name="session_type" value="{{ session_type }}">
+                    <input type="hidden" name="room" value="{{ room or '' }}">
+                    <input type="hidden" name="cart" value="{{ cart or '' }}">
+                    <input type="hidden" name="assigned_user" value="{{ assigned_user or '' }}">
+                    <input type="hidden" name="notes" value="{{ notes or '' }}">
+
+                    <div class="col-12">
+                        <div class="list-group">
+                            {% for mapping in matches %}
+                            <label class="list-group-item d-flex gap-3 align-items-start">
+                                <input class="form-check-input mt-1" type="radio" name="location_mapping_id" value="{{ mapping.id }}" {% if loop.first %}checked{% endif %}>
+                                <span>
+                                    <strong>{{ mapping.expected_location_label }}</strong><br>
+                                    <span class="text-muted small">{{ mapping.google_ou_path_display or '-' }}</span><br>
+                                    <span class="text-muted small">{{ mapping.incident_iq_location_name or '-' }}</span>
+                                </span>
+                            </label>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    <div class="col-12 d-grid d-md-flex justify-content-md-end">
+                        <button type="submit" class="btn btn-primary">Create Session with Selected Mapping</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

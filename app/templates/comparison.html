@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+    <h3 class="mb-0">Device Comparison Result</h3>
+    <a href="/sessions/{{ session.id }}" class="btn btn-outline-secondary">Back to Session</a>
+</div>
+
+<div class="card mb-3">
+    <div class="card-body d-flex flex-wrap align-items-center gap-2">
+        <span class="fw-semibold">Recommendation:</span>
+        {% if recommendation.messages and recommendation.messages[0] == 'Present - Matched' %}
+            <span class="badge text-bg-success status-badge">Present - Matched</span>
+        {% elif recommendation.messages and recommendation.messages[0] == 'Present - Unexpected' %}
+            <span class="badge text-bg-primary status-badge">Present - Unexpected</span>
+        {% elif recommendation.messages and 'Review' in recommendation.messages[0] %}
+            <span class="badge text-bg-warning status-badge">Review</span>
+        {% else %}
+            <span class="badge text-bg-danger status-badge">Conflict</span>
+        {% endif %}
+        <span class="ms-2">{{ recommendation.summary }}</span>
+    </div>
+</div>
+
+<div class="row g-3">
+    <div class="col-12 col-xl-4">
+        <div class="card h-100">
+            <div class="card-header bg-white"><h5 class="mb-0">Scanned / Input Data</h5></div>
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0">
+                    <tbody>
+                        <tr><th>Device Type</th><td>{{ scanned.device_type }}</td></tr>
+                        <tr><th>Device Role</th><td>{{ scanned.device_role or '-' }}</td></tr>
+                        <tr><th>Asset Tag</th><td>{{ scanned.asset_tag or '-' }}</td></tr>
+                        <tr><th>Serial</th><td>{{ scanned.serial_number or '-' }}</td></tr>
+                        <tr><th>Campus</th><td>{{ scanned.campus }}</td></tr>
+                        <tr><th>Room</th><td>{{ scanned.room }}</td></tr>
+                        <tr><th>Cart</th><td>{{ scanned.cart or '-' }}</td></tr>
+                        <tr><th>Assigned User</th><td>{{ scanned.assigned_user or '-' }}</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-12 col-xl-4">
+        <div class="card h-100">
+            <div class="card-header bg-white"><h5 class="mb-0">Google Admin (Mock)</h5></div>
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0">
+                    <tbody>
+                        {% if google_result %}
+                        <tr><th>Found</th><td>{{ google_result.found }}</td></tr>
+                        <tr><th>Device ID</th><td>{{ google_result.device_id or '-' }}</td></tr>
+                        <tr><th>Serial</th><td>{{ google_result.serial_number or '-' }}</td></tr>
+                        <tr><th>Asset ID</th><td>{{ google_result.annotated_asset_id or '-' }}</td></tr>
+                        <tr><th>Location</th><td>{{ google_result.annotated_location or '-' }}</td></tr>
+                        <tr><th>User</th><td>{{ google_result.annotated_user or '-' }}</td></tr>
+                        <tr><th>OU Path</th><td>{{ google_result.org_unit_path or '-' }}</td></tr>
+                        <tr><th>Status</th><td>{{ google_result.status or '-' }}</td></tr>
+                        {% else %}
+                        <tr><td class="text-muted p-3">Lookup skipped for non-Chromebook devices.</td></tr>
+                        {% endif %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-12 col-xl-4">
+        <div class="card h-100">
+            <div class="card-header bg-white"><h5 class="mb-0">Incident IQ (Mock)</h5></div>
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0">
+                    <tbody>
+                        <tr><th>Found</th><td>{{ incident_result.found }}</td></tr>
+                        <tr><th>Asset ID</th><td>{{ incident_result.asset_id or '-' }}</td></tr>
+                        <tr><th>Asset Tag</th><td>{{ incident_result.asset_tag or '-' }}</td></tr>
+                        <tr><th>Serial</th><td>{{ incident_result.serial_number or '-' }}</td></tr>
+                        <tr><th>Type</th><td>{{ incident_result.device_type or '-' }}</td></tr>
+                        <tr><th>Location</th><td>{{ incident_result.location or '-' }}</td></tr>
+                        <tr><th>Status</th><td>{{ incident_result.status or '-' }}</td></tr>
+                        <tr><th>Assigned User</th><td>{{ incident_result.assigned_user or '-' }}</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card mt-3">
+    <div class="card-header bg-white"><h5 class="mb-0">Recommendation Details</h5></div>
+    <div class="card-body">
+        <ul class="mb-0">
+            {% for message in recommendation.messages %}
+            <li>{{ message }}</li>
+            {% endfor %}
+        </ul>
+    </div>
+</div>
+{% endblock %}
