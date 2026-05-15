@@ -1,3 +1,5 @@
+from urllib.parse import urlencode
+
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
@@ -7,7 +9,11 @@ from app.database import get_db
 from app.schemas import InventorySessionCreate
 from app.services.inventory_service import (
     SESSION_TYPES,
+    assign_mapping_to_session,
+    build_expected_inventory_views,
     create_session,
+    export_expected_csv,
+    export_reconciliation_csv,
     export_session_csv,
     find_location_mapping,
     get_session,
@@ -15,9 +21,16 @@ from app.services.inventory_service import (
     mark_session_complete,
     reconcile_session,
     refresh_expected_inventory,
+    reopen_session,
+    run_reconcile_session,
 )
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
+
+
+def _redirect(url: str, msg: str, msg_type: str = "success") -> RedirectResponse:
+    params = urlencode({"msg": msg, "msg_type": msg_type})
+    return RedirectResponse(url=f"{url}?{params}", status_code=303)
 
 templates = Jinja2Templates(directory="app/templates")
 
@@ -76,7 +89,11 @@ def create_session_action(
         notes=notes,
     )
     session = create_session(db, payload)
-    return RedirectResponse(url=f"/sessions/{session.id}", status_code=303)
+    if session.status == "Open":
+        msg = "Session created. Expected inventory preloaded."
+    else:
+        msg = "Session created as Unmapped - Review. No mapping found; expected inventory not preloaded."
+    return _redirect(f"/sessions/{session.id}", msg)
 
 
 @router.post("/select-mapping", response_class=HTMLResponse)
@@ -102,7 +119,7 @@ def create_session_with_mapping(
         notes=notes,
     )
     session = create_session(db, payload)
-    return RedirectResponse(url=f"/sessions/{session.id}", status_code=303)
+    return _redirect(f"/sessions/{session.id}", "Session created. Expected inventory preloaded.")
 
 
 @router.get("/{session_id}", response_class=HTMLResponse)
@@ -112,6 +129,7 @@ def session_detail_page(session_id: int, request: Request, db: Session = Depends
         raise HTTPException(status_code=404, detail="Session not found")
 
     device_types = [
+        "Unknown",
         "Chromebook",
         "Windows PC",
         "Laptop",
@@ -123,9 +141,11 @@ def session_detail_page(session_id: int, request: Request, db: Session = Depends
     ]
 
     summary = reconcile_session(db, session.id)
+    expected_views = build_expected_inventory_views(db, session.id)
     expected_items = [
-        item for item in session.expected_items if item.serial_number or item.asset_tag
+        item for item in expected_views["raw_records"] if item.serial_number or item.asset_tag
     ]
+    has_duplicates = any(item.reconciliation_status == "Duplicate - Review" for item in session.items)
 
     return templates.TemplateResponse(
         "session_detail.html",
@@ -135,29 +155,144 @@ def session_detail_page(session_id: int, request: Request, db: Session = Depends
             "expected_items": expected_items,
             "summary": summary,
             "device_types": device_types,
+            "has_duplicates": has_duplicates,
+            "physical_devices": expected_views["physical_devices"],
+            "chromebook_comparison": expected_views["chromebook_comparison"],
+            "raw_records": expected_views["raw_records"],
         },
     )
 
 
 @router.post("/{session_id}/refresh", response_class=HTMLResponse)
 def refresh_session_expected(session_id: int, db: Session = Depends(get_db)):
-    refresh_expected_inventory(db, session_id)
-    return RedirectResponse(url=f"/sessions/{session_id}", status_code=303)
+    result = refresh_expected_inventory(db, session_id)
+    msg = (
+        f"Expected inventory refreshed: {result['google_count']} from Google Admin, "
+        f"{result['iiq_count']} from Incident IQ ({result['total']} total)."
+    )
+    return _redirect(f"/sessions/{session_id}", msg)
 
 
 @router.post("/{session_id}/reconcile", response_class=HTMLResponse)
-def reconcile_session_action(session_id: int):
-    return RedirectResponse(url=f"/sessions/{session_id}", status_code=303)
+def reconcile_session_action(session_id: int, db: Session = Depends(get_db)):
+    run_reconcile_session(db, session_id)
+    return _redirect(f"/sessions/{session_id}", "Session reconciled. Status set to Reconciled.")
 
 
 @router.get("/{session_id}/export")
 def export_session_action(session_id: int, db: Session = Depends(get_db)):
     csv_content = export_session_csv(db, session_id)
-    headers = {"Content-Disposition": f'attachment; filename="session_{session_id}_inventory.csv"'}
+    headers = {"Content-Disposition": f'attachment; filename="session_{session_id}_scanned.csv"'}
+    return Response(content=csv_content, media_type="text/csv", headers=headers)
+
+
+@router.get("/{session_id}/export/scanned")
+def export_scanned_action(session_id: int, db: Session = Depends(get_db)):
+    csv_content = export_session_csv(db, session_id)
+    headers = {"Content-Disposition": f'attachment; filename="session_{session_id}_scanned.csv"'}
+    return Response(content=csv_content, media_type="text/csv", headers=headers)
+
+
+@router.get("/{session_id}/export/expected")
+def export_expected_action(session_id: int, db: Session = Depends(get_db)):
+    csv_content = export_expected_csv(db, session_id)
+    headers = {"Content-Disposition": f'attachment; filename="session_{session_id}_expected.csv"'}
+    return Response(content=csv_content, media_type="text/csv", headers=headers)
+
+
+@router.get("/{session_id}/export/reconciliation")
+def export_reconciliation_action(session_id: int, db: Session = Depends(get_db)):
+    csv_content = export_reconciliation_csv(db, session_id)
+    headers = {"Content-Disposition": f'attachment; filename="session_{session_id}_reconciliation.csv"'}
     return Response(content=csv_content, media_type="text/csv", headers=headers)
 
 
 @router.post("/{session_id}/complete", response_class=HTMLResponse)
 def complete_session_action(session_id: int, db: Session = Depends(get_db)):
     mark_session_complete(db, session_id)
-    return RedirectResponse(url=f"/sessions/{session_id}", status_code=303)
+    return _redirect(f"/sessions/{session_id}", "Session marked as Completed.")
+
+
+@router.post("/{session_id}/reopen", response_class=HTMLResponse)
+def reopen_session_action(session_id: int, db: Session = Depends(get_db)):
+    reopen_session(db, session_id)
+    return _redirect(f"/sessions/{session_id}", "Session reopened. You may now add new scans.", "info")
+
+
+@router.get("/{session_id}/report", response_class=HTMLResponse)
+def session_report_page(session_id: int, request: Request, db: Session = Depends(get_db)):
+    session = get_session(db, session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    summary = reconcile_session(db, session.id)
+    expected_items = [
+        item for item in session.expected_items if item.serial_number or item.asset_tag
+    ]
+    missing_items = [
+        item for item in expected_items
+        if summary["expected_states"].get(item.id) == "Missing - Expected"
+    ]
+    unexpected_items = [
+        item for item in session.items
+        if item.reconciliation_status == "Present - Unexpected"
+    ]
+    mismatch_items = [
+        item for item in session.items
+        if item.reconciliation_status == "Mismatch - Review"
+    ]
+    duplicate_items = [
+        item for item in session.items
+        if item.reconciliation_status == "Duplicate - Review"
+    ]
+
+    return templates.TemplateResponse(
+        "session_report.html",
+        {
+            "request": request,
+            "session": session,
+            "summary": summary,
+            "expected_items": expected_items,
+            "missing_items": missing_items,
+            "unexpected_items": unexpected_items,
+            "mismatch_items": mismatch_items,
+            "duplicate_items": duplicate_items,
+        },
+    )
+
+
+@router.get("/{session_id}/find-mapping", response_class=HTMLResponse)
+def find_or_assign_mapping_action(session_id: int, db: Session = Depends(get_db)):
+    session = get_session(db, session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    matches = find_location_mapping(
+        db,
+        campus=session.campus,
+        session_type=session.session_type,
+        room=session.room,
+        cart=session.cart,
+    )
+
+    if len(matches) == 1:
+        result = assign_mapping_to_session(db, session_id=session.id, mapping_id=matches[0].id)
+        preload = result.get("preload", {"google_count": 0, "iiq_count": 0, "total": 0})
+        msg = (
+            f"Mapping assigned to this session. Preloaded {preload['google_count']} Google and "
+            f"{preload['iiq_count']} Incident IQ items ({preload['total']} total)."
+        )
+        return _redirect(f"/sessions/{session.id}", msg)
+
+    if len(matches) > 1:
+        return _redirect(
+            "/mappings",
+            "Multiple mappings matched this session. Refine or choose the correct mapping in Mappings.",
+            "warning",
+        )
+
+    return _redirect(
+        "/mappings/new",
+        "No mapping found for this session. Create a LocationMapping, then refresh this session.",
+        "warning",
+    )

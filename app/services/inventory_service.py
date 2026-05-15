@@ -1,5 +1,7 @@
 import csv
 import io
+import re
+from collections import defaultdict
 
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
@@ -18,9 +20,81 @@ MAPPING_TYPES = ["Room OU", "Cart OU", "Storage OU", "Repair OU", "Holding Patte
 REVIEW_STATUSES = {"Mismatch - Review", "Duplicate - Review", "Unknown - Review"}
 
 
+def normalize_text(value: str | None) -> str:
+    """Normalize free-text values for robust comparisons."""
+    if not value:
+        return ""
+    text = value.strip().lower()
+    text = re.sub(r"[\u2010\u2011\u2012\u2013\u2014\u2015-]+", " ", text)
+    text = re.sub(r"[^a-z0-9\s]", " ", text)
+    text = re.sub(r"\s+", " ", text)
+    return text.strip()
+
+
+def normalize_room(value: str | None) -> str:
+    return normalize_text(value)
+
+
+def generate_room_candidates(value: str | None) -> set[str]:
+    base = normalize_room(value)
+    if not base:
+        return set()
+
+    candidates = {base}
+    digits_only = re.fullmatch(r"\d+", base)
+    first_number = re.search(r"\d+", base)
+
+    if digits_only:
+        digits = digits_only.group(0)
+        candidates.add(digits)
+        candidates.add(f"room {digits}")
+    elif first_number:
+        digits = first_number.group(0)
+        candidates.add(digits)
+        candidates.add(f"room {digits}")
+
+    return {item for item in candidates if item}
+
+
 def list_campuses(db: Session) -> list[str]:
     rows = db.query(LocationMapping.campus).filter(LocationMapping.is_active.is_(True)).distinct().all()
     return sorted([row[0] for row in rows])
+
+
+def list_location_mappings(db: Session, include_inactive: bool = True) -> list[LocationMapping]:
+    query = db.query(LocationMapping)
+    if not include_inactive:
+        query = query.filter(LocationMapping.is_active.is_(True))
+    return query.order_by(LocationMapping.campus.asc(), LocationMapping.mapping_type.asc(), LocationMapping.room_label.asc()).all()
+
+
+def get_location_mapping(db: Session, mapping_id: int) -> LocationMapping | None:
+    return db.query(LocationMapping).filter(LocationMapping.id == mapping_id).first()
+
+
+def create_location_mapping(db: Session, data: dict) -> LocationMapping:
+    mapping = LocationMapping(**data)
+    db.add(mapping)
+    db.commit()
+    db.refresh(mapping)
+    return mapping
+
+
+def update_location_mapping(db: Session, mapping: LocationMapping, data: dict) -> LocationMapping:
+    for key, value in data.items():
+        setattr(mapping, key, value)
+    db.add(mapping)
+    db.commit()
+    db.refresh(mapping)
+    return mapping
+
+
+def toggle_location_mapping_active(db: Session, mapping: LocationMapping) -> LocationMapping:
+    mapping.is_active = not mapping.is_active
+    db.add(mapping)
+    db.commit()
+    db.refresh(mapping)
+    return mapping
 
 
 def list_sessions(db: Session, limit: int = 20) -> list[InventorySession]:
@@ -42,26 +116,13 @@ def find_location_mapping(
     room: str | None,
     cart: str | None,
 ) -> list[LocationMapping]:
-    query = db.query(LocationMapping).filter(
-        LocationMapping.is_active.is_(True),
-        func.lower(LocationMapping.campus) == (campus or "").strip().lower(),
-    )
+    campus_norm = normalize_text(campus)
+    query = db.query(LocationMapping).filter(LocationMapping.is_active.is_(True))
 
     if session_type == "Classroom":
         query = query.filter(LocationMapping.mapping_type == "Room OU")
-        if room:
-            query = query.filter(func.lower(LocationMapping.room) == room.strip().lower())
     elif session_type == "Cart":
         query = query.filter(LocationMapping.mapping_type == "Cart OU")
-        if room:
-            query = query.filter(func.lower(LocationMapping.room) == room.strip().lower())
-        if cart:
-            query = query.filter(
-                or_(
-                    func.lower(LocationMapping.cart) == cart.strip().lower(),
-                    func.lower(LocationMapping.cart_label) == cart.strip().lower(),
-                )
-            )
     elif session_type == "Storage":
         query = query.filter(LocationMapping.mapping_type == "Storage OU")
     elif session_type == "Repair":
@@ -69,7 +130,76 @@ def find_location_mapping(
     else:
         query = query.filter(LocationMapping.mapping_type.in_(["Holding Pattern OU", "Storage OU", "Repair OU"]))
 
-    return query.order_by(LocationMapping.room_label.asc()).all()
+    candidates = [
+        row for row in query.order_by(LocationMapping.room_label.asc()).all()
+        if normalize_text(row.campus) == campus_norm
+    ]
+
+    if session_type in {"Classroom", "Cart"} and room:
+        room_candidates = generate_room_candidates(room)
+        exact_room_matches: list[LocationMapping] = []
+        for row in candidates:
+            mapped_rooms = {
+                normalize_room(row.room),
+                normalize_room(row.room_label),
+                normalize_room(row.expected_location_label),
+            }
+            mapped_rooms = {value for value in mapped_rooms if value}
+            if room_candidates.intersection(mapped_rooms):
+                exact_room_matches.append(row)
+
+        if exact_room_matches:
+            candidates = exact_room_matches
+        else:
+            contains_matches: list[LocationMapping] = []
+            for row in candidates:
+                mapped_rooms = [
+                    normalize_room(row.room),
+                    normalize_room(row.room_label),
+                    normalize_room(row.expected_location_label),
+                ]
+                mapped_rooms = [value for value in mapped_rooms if value]
+                for room_candidate in room_candidates:
+                    if not room_candidate:
+                        continue
+                    if any(room_candidate in mapped for mapped in mapped_rooms) or any(mapped in room_candidate for mapped in mapped_rooms):
+                        contains_matches.append(row)
+                        break
+
+            if len(contains_matches) == 1:
+                candidates = contains_matches
+            elif len(contains_matches) > 1:
+                candidates = contains_matches
+            else:
+                candidates = []
+
+    if session_type == "Cart" and cart:
+        cart_norm = normalize_text(cart)
+        exact_cart_matches = [
+            row for row in candidates
+            if cart_norm and cart_norm in {normalize_text(row.cart), normalize_text(row.cart_label)}
+        ]
+        if exact_cart_matches:
+            candidates = exact_cart_matches
+        else:
+            contains_cart_matches = [
+                row for row in candidates
+                if cart_norm and (
+                    cart_norm in normalize_text(row.cart)
+                    or cart_norm in normalize_text(row.cart_label)
+                    or normalize_text(row.cart) in cart_norm
+                    or normalize_text(row.cart_label) in cart_norm
+                )
+            ]
+            if len(contains_cart_matches) == 1:
+                candidates = contains_cart_matches
+            elif len(contains_cart_matches) > 1:
+                candidates = contains_cart_matches
+            else:
+                candidates = []
+
+    unique_by_id: dict[int, LocationMapping] = {row.id: row for row in candidates}
+    return list(unique_by_id.values())
 
 
 def create_session(db: Session, payload: InventorySessionCreate) -> InventorySession:
@@ -77,7 +207,7 @@ def create_session(db: Session, payload: InventorySessionCreate) -> InventorySes
     if payload.location_mapping_id:
         mapping = db.query(LocationMapping).filter(LocationMapping.id == payload.location_mapping_id).first()
 
-    status = "active" if mapping else "Unmapped - Review"
+    status = "Open" if mapping else "Unmapped - Review"
     session = InventorySession(
         campus=payload.campus,
         school_prefix=payload.school_prefix,
@@ -113,15 +243,16 @@ def create_session(db: Session, payload: InventorySessionCreate) -> InventorySes
     return session
 
 
-def preload_expected_inventory(db: Session, session_id: int) -> list[ExpectedInventoryItem]:
+def preload_expected_inventory(db: Session, session_id: int) -> dict:
     session = get_session(db, session_id)
     if not session:
-        return []
+        return {"total": 0, "google_count": 0, "iiq_count": 0}
 
     db.query(ExpectedInventoryItem).filter(ExpectedInventoryItem.session_id == session_id).delete()
     db.commit()
 
-    created: list[ExpectedInventoryItem] = []
+    google_count = 0
+    iiq_count = 0
 
     local_row = ExpectedInventoryItem(
         session_id=session.id,
@@ -138,7 +269,6 @@ def preload_expected_inventory(db: Session, session_id: int) -> list[ExpectedInv
         raw_summary=f"Session mapped to {session.expected_location_label or 'Unmapped'}",
     )
     db.add(local_row)
-    created.append(local_row)
 
     google_connector = MockGoogleAdminConnector()
     if session.google_ou_path_api:
@@ -159,7 +289,7 @@ def preload_expected_inventory(db: Session, session_id: int) -> list[ExpectedInv
                 raw_summary=str(device),
             )
             db.add(row)
-            created.append(row)
+            google_count += 1
 
     incident_connector = MockIncidentIQConnector()
     if session.incident_iq_location_id:
@@ -180,9 +310,10 @@ def preload_expected_inventory(db: Session, session_id: int) -> list[ExpectedInv
                 raw_summary=str(asset),
             )
             db.add(row)
-            created.append(row)
+            iiq_count += 1
 
     db.commit()
+    total = google_count + iiq_count
     _create_audit_log(
         db=db,
         actor=settings.default_actor,
@@ -190,23 +321,277 @@ def preload_expected_inventory(db: Session, session_id: int) -> list[ExpectedInv
         session=session,
         source_system="System",
         result="success",
-        details=f"Loaded {len(created)} expected records.",
+        details=f"Loaded {total} expected records: {google_count} from Google Admin, {iiq_count} from Incident IQ.",
     )
-    return created
+    return {"total": total, "google_count": google_count, "iiq_count": iiq_count}
 
 
-def refresh_expected_inventory(db: Session, session_id: int) -> list[ExpectedInventoryItem]:
+def refresh_expected_inventory(db: Session, session_id: int) -> dict:
     return preload_expected_inventory(db, session_id)
+
+
+def _norm_identifier(value: str | None) -> str:
+    return normalize_text(value)
+
+
+def _physical_group_key(asset_tag: str | None, serial_number: str | None) -> str | None:
+    serial_norm = _norm_identifier(serial_number)
+    if serial_norm:
+        return f"serial:{serial_norm}"
+    asset_norm = _norm_identifier(asset_tag)
+    if asset_norm:
+        return f"asset:{asset_norm}"
+    return None
+
+
+def _has_iq_location_mismatch(session: InventorySession, iiq_row: ExpectedInventoryItem | None) -> bool:
+    if not iiq_row or not iiq_row.location or not session.incident_iq_location_name:
+        return False
+    return normalize_text(session.incident_iq_location_name) != normalize_text(iiq_row.location)
+
+
+def _recommended_action_for_match_status(match_status: str) -> str:
+    actions = {
+        "Match": "No action needed",
+        "Missing in Incident IQ": "Create or link asset in Incident IQ",
+        "Missing from Google Expected OU": "Review Google OU placement",
+        "Asset Tag Mismatch": "Manual review required",
+        "Serial Mismatch": "Manual review required",
+        "Google OU Mismatch": "Move Google device after confirmation",
+        "IIQ Location Mismatch": "Review IIQ asset location",
+        "Review": "Update IIQ after confirmation",
+    }
+    return actions.get(match_status, "Manual review required")
+
+
+def build_expected_inventory_views(db: Session, session_id: int) -> dict:
+    session = get_session(db, session_id)
+    if not session:
+        return {
+            "physical_devices": [],
+            "chromebook_comparison": [],
+            "raw_records": [],
+            "expected_states": {},
+            "summary_counts": {
+                "physical_expected_devices": 0,
+                "raw_source_records": 0,
+                "chromebook_source_matches": 0,
+                "chromebook_source_mismatches": 0,
+                "missing_in_incident_iq": 0,
+                "missing_from_google_expected_ou": 0,
+            },
+        }
+
+    raw_records = (
+        db.query(ExpectedInventoryItem)
+        .filter(ExpectedInventoryItem.session_id == session_id)
+        .order_by(ExpectedInventoryItem.id.asc())
+        .all()
+    )
+    raw_device_records = [row for row in raw_records if row.serial_number or row.asset_tag]
+    scanned_rows = db.query(InventoryItem).filter(InventoryItem.session_id == session_id).all()
+
+    groups: dict[str, list[ExpectedInventoryItem]] = defaultdict(list)
+    for row in raw_device_records:
+        key = _physical_group_key(row.asset_tag, row.serial_number)
+        if key:
+            groups[key].append(row)
+
+    scanned_by_key: dict[str, list[InventoryItem]] = defaultdict(list)
+    for item in scanned_rows:
+        key = _physical_group_key(item.asset_tag, item.serial_number)
+        if key:
+            scanned_by_key[key].append(item)
+
+    expected_states: dict[int, str] = {}
+    physical_devices: list[dict] = []
+
+    for key, records in groups.items():
+        google_row = next((row for row in records if row.source_system == "Google Admin"), None)
+        iiq_row = next((row for row in records if row.source_system == "Incident IQ"), None)
+        preferred = google_row or iiq_row or records[0]
+
+        device_type = preferred.device_type or "Unknown"
+        google_asset = google_row.asset_tag if google_row else None
+        google_serial = google_row.serial_number if google_row else None
+        iiq_asset = iiq_row.asset_tag if iiq_row else None
+        iiq_serial = iiq_row.serial_number if iiq_row else None
+
+        canonical_asset = preferred.asset_tag or google_asset or iiq_asset
+        canonical_serial = preferred.serial_number or google_serial or iiq_serial
+
+        sources = []
+        if google_row:
+            sources.append("Google Admin")
+        if iiq_row:
+            sources.append("Incident IQ")
+        sources_present = " + ".join(sources) if len(sources) == 2 else (sources[0] if sources else "Unknown")
+
+        physical_status = "Review / Unknown"
+        notes = ""
+        is_chromebook = normalize_text(device_type) == "chromebook"
+        if is_chromebook:
+            if google_row and iiq_row:
+                if google_serial and iiq_serial and _norm_identifier(google_serial) != _norm_identifier(iiq_serial):
+                    physical_status = "Conflict - Serial Mismatch"
+                    notes = "Google and Incident IQ serial values differ."
+                elif google_asset and iiq_asset and _norm_identifier(google_asset) != _norm_identifier(iiq_asset):
+                    physical_status = "Review - Asset Tag Mismatch"
+                    notes = "Google and Incident IQ asset tags differ."
+                elif session.google_ou_path_api and google_row.org_unit_path and normalize_text(session.google_ou_path_api) != normalize_text(google_row.org_unit_path):
+                    physical_status = "Review - Google OU Mismatch"
+                    notes = "Google device OU differs from the session expected OU."
+                elif _has_iq_location_mismatch(session, iiq_row):
+                    physical_status = "Review - IIQ Location Mismatch"
+                    notes = "Incident IQ location differs from session expected location."
+                else:
+                    physical_status = "Good"
+            elif google_row and not iiq_row:
+                physical_status = "Review - Missing in Incident IQ"
+            elif iiq_row and not google_row:
+                physical_status = "Review - Missing from Google expected OU"
+        else:
+            if iiq_row:
+                physical_status = "Good"
+
+        is_scanned = len(scanned_by_key.get(key, [])) > 0
+        if is_scanned:
+            scan_state = "Present - Matched"
+        else:
+            if session.status in {"Reconciled", "Completed"}:
+                scan_state = "Missing - Expected"
+            else:
+                scan_state = "Not Scanned"
+
+        for row in records:
+            expected_states[row.id] = scan_state
+
+        physical_devices.append(
+            {
+                "key": key,
+                "device_type": device_type,
+                "asset_tag": canonical_asset,
+                "serial_number": canonical_serial,
+                "sources_present": sources_present,
+                "google_ou_path": google_row.org_unit_path if google_row else None,
+                "incident_iq_location": iiq_row.location if iiq_row else None,
+                "physical_inventory_status": physical_status,
+                "scan_state": scan_state,
+                "notes": notes,
+                "matched_expected_item_id": preferred.id,
+            }
+        )
+
+    google_chromebooks = [
+        row for row in raw_device_records
+        if row.source_system == "Google Admin" and normalize_text(row.device_type) == "chromebook"
+    ]
+    iiq_chromebooks = [
+        row for row in raw_device_records
+        if row.source_system == "Incident IQ" and normalize_text(row.device_type) == "chromebook"
+    ]
+
+    iiq_by_serial = {normalize_text(row.serial_number): row for row in iiq_chromebooks if row.serial_number}
+    iiq_by_asset = {normalize_text(row.asset_tag): row for row in iiq_chromebooks if row.asset_tag}
+    used_iiq_ids: set[int] = set()
+    chromebook_comparison: list[dict] = []
+
+    for google in google_chromebooks:
+        match = None
+        serial_key = normalize_text(google.serial_number)
+        asset_key = normalize_text(google.asset_tag)
+        if serial_key and serial_key in iiq_by_serial:
+            match = iiq_by_serial[serial_key]
+        elif asset_key and asset_key in iiq_by_asset:
+            match = iiq_by_asset[asset_key]
+
+        match_status = "Review"
+        if not match:
+            match_status = "Missing in Incident IQ"
+        else:
+            used_iiq_ids.add(match.id)
+            if google.serial_number and match.serial_number and normalize_text(google.serial_number) != normalize_text(match.serial_number):
+                match_status = "Serial Mismatch"
+            elif google.asset_tag and match.asset_tag and normalize_text(google.asset_tag) != normalize_text(match.asset_tag):
+                match_status = "Asset Tag Mismatch"
+            elif session.google_ou_path_api and google.org_unit_path and normalize_text(session.google_ou_path_api) != normalize_text(google.org_unit_path):
+                match_status = "Google OU Mismatch"
+            elif _has_iq_location_mismatch(session, match):
+                match_status = "IIQ Location Mismatch"
+            else:
+                match_status = "Match"
+
+        chromebook_comparison.append(
+            {
+                "google_asset_tag": google.asset_tag,
+                "google_serial": google.serial_number,
+                "google_ou": google.org_unit_path,
+                "google_status": google.status,
+                "iiq_asset_tag": match.asset_tag if match else None,
+                "iiq_serial": match.serial_number if match else None,
+                "iiq_location": match.location if match else None,
+                "iiq_status": match.status if match else None,
+                "match_status": match_status,
+                "recommended_action": _recommended_action_for_match_status(match_status),
+            }
+        )
+
+    for iiq in iiq_chromebooks:
+        if iiq.id in used_iiq_ids:
+            continue
+        match_status = "Missing from Google Expected OU"
+        chromebook_comparison.append(
+            {
+                "google_asset_tag": None,
+                "google_serial": None,
+                "google_ou": None,
+                "google_status": None,
+                "iiq_asset_tag": iiq.asset_tag,
+                "iiq_serial": iiq.serial_number,
+                "iiq_location": iiq.location,
+                "iiq_status": iiq.status,
+                "match_status": match_status,
+                "recommended_action": _recommended_action_for_match_status(match_status),
+            }
+        )
+
+    chromebook_source_matches = sum(1 for row in chromebook_comparison if row["match_status"] == "Match")
+    chromebook_source_mismatches = len(chromebook_comparison) - chromebook_source_matches
+    missing_in_iiq = sum(1 for row in chromebook_comparison if row["match_status"] == "Missing in Incident IQ")
+    missing_from_google = sum(1 for row in chromebook_comparison if row["match_status"] == "Missing from Google Expected OU")
+
+    return {
+        "physical_devices": sorted(physical_devices, key=lambda row: (normalize_text(row["device_type"]), normalize_text(row["serial_number"]), normalize_text(row["asset_tag"]))),
+        "chromebook_comparison": chromebook_comparison,
+        "raw_records": raw_records,
+        "expected_states": expected_states,
+        "summary_counts": {
+            "physical_expected_devices": len(physical_devices),
+            "raw_source_records": len(raw_records),
+            "chromebook_source_matches": chromebook_source_matches,
+            "chromebook_source_mismatches": chromebook_source_mismatches,
+            "missing_in_incident_iq": missing_in_iiq,
+            "missing_from_google_expected_ou": missing_from_google,
+        },
+    }
 
 
 def scan_inventory_item(db: Session, session_id: int, payload: InventoryItemCreate) -> dict:
     session = get_session(db, session_id)
     if not session:
         raise ValueError("Session not found")
+    if session.status == "Completed":
+        raise ValueError("Session is completed. Reopen the session to add new scans.")
+
+    cleaned_device_type = (payload.device_type or "").strip()
+    if not cleaned_device_type or cleaned_device_type.lower() == "unknown":
+        cleaned_device_type = "Unknown"
+
+    cleaned_device_role = (payload.device_role or "").strip() or "Unspecified"
 
     scanned = {
-        "device_type": (payload.device_type or "").strip() or None,
-        "device_role": payload.device_role,
+        "device_type": cleaned_device_type,
+        "device_role": cleaned_device_role,
         "asset_tag": (payload.asset_tag or "").strip() or None,
         "serial_number": (payload.serial_number or "").strip() or None,
         "campus": session.campus,
@@ -224,6 +609,16 @@ def scan_inventory_item(db: Session, session_id: int, payload: InventoryItemCrea
         )
         .all()
     )
+    inventory_views = build_expected_inventory_views(db, session.id)
+    physical_candidates = [
+        {
+            "id": row["matched_expected_item_id"],
+            "source_system": "Physical Summary",
+            "asset_tag": row.get("asset_tag"),
+            "serial_number": row.get("serial_number"),
+        }
+        for row in inventory_views["physical_devices"]
+    ]
     expected_result = compare_scanned_to_expected(scanned, [
         {
             "id": row.id,
@@ -232,7 +627,7 @@ def scan_inventory_item(db: Session, session_id: int, payload: InventoryItemCrea
             "serial_number": row.serial_number,
         }
         for row in expected_rows
-    ])
+    ] if not physical_candidates else physical_candidates)
 
     google_result = None
     incident_result = None
@@ -244,11 +639,28 @@ def scan_inventory_item(db: Session, session_id: int, payload: InventoryItemCrea
     if duplicate:
         reconciliation_status = "Duplicate - Review"
         comparison_notes = "Duplicate scan detected by asset tag or serial number."
+        _create_audit_log(
+            db=db,
+            actor=settings.default_actor,
+            action="duplicate_scan",
+            session=session,
+            device_type=scanned["device_type"],
+            asset_tag=scanned["asset_tag"],
+            serial_number=scanned["serial_number"],
+            source_system="Local",
+            result="warning",
+            details="Duplicate scan detected. Item marked as Duplicate - Review.",
+        )
+    elif reconciliation_status == "Present - Matched":
+        matched_key = _physical_group_key(scanned["asset_tag"], scanned["serial_number"])
+        matched_physical = next((row for row in inventory_views["physical_devices"] if row["key"] == matched_key), None)
+        if matched_physical and matched_physical["physical_inventory_status"].startswith(("Review", "Conflict")):
+            comparison_notes = f"Present - Matched with review: {matched_physical['physical_inventory_status']}."
     elif not reconciliation_status:
         google_connector = MockGoogleAdminConnector()
         incident_connector = MockIncidentIQConnector()
 
-        should_lookup_google = scanned["device_type"] is None or scanned["device_type"].lower() in {"chromebook", "unknown"}
+        should_lookup_google = scanned["device_type"].lower() in {"chromebook", "unknown"}
         if should_lookup_google:
             google_result = google_connector.search_chromeos_device(
                 asset_tag=scanned["asset_tag"],
@@ -267,9 +679,11 @@ def scan_inventory_item(db: Session, session_id: int, payload: InventoryItemCrea
                 details=str(google_result),
             )
 
-        incident_result = incident_connector.search_asset(
+        incident_result, incident_match_note = _search_incident_iq_with_fallback(
+            connector=incident_connector,
             asset_tag=scanned["asset_tag"],
             serial_number=scanned["serial_number"],
+            is_chromebook=scanned["device_type"].lower() == "chromebook",
         )
         _create_audit_log(
             db=db,
@@ -286,7 +700,12 @@ def scan_inventory_item(db: Session, session_id: int, payload: InventoryItemCrea
 
         if (google_result and google_result.get("found")) or (incident_result and incident_result.get("found")):
             reconciliation_status = "Present - Unexpected"
-            comparison_notes = "Asset found via fallback search but not in expected inventory for this location."
+            if session.status == "Unmapped - Review" and len(expected_rows) == 0:
+                comparison_notes = "Asset found by fallback lookup, but session has no mapped expected inventory."
+            else:
+                comparison_notes = "Asset found via fallback search but not in expected inventory for this location."
+            if incident_match_note:
+                comparison_notes = f"{comparison_notes} {incident_match_note}".strip()
         else:
             reconciliation_status = "Unknown - Review"
             comparison_notes = "Asset not found in expected inventory or fallback lookup."
@@ -356,40 +775,42 @@ def reconcile_session(db: Session, session_id: int) -> dict:
         .all()
     )
     scanned_rows = db.query(InventoryItem).filter(InventoryItem.session_id == session_id).all()
+    inventory_views = build_expected_inventory_views(db, session_id)
+    expected_states: dict[int, str] = inventory_views["expected_states"]
 
-    matched_items = [item for item in scanned_rows if item.matched_expected_item_id is not None]
-    matched_expected_ids = {item.matched_expected_item_id for item in matched_items}
-
-    missing_expected_ids = [row.id for row in expected_rows if row.id not in matched_expected_ids]
-    expected_states: dict[int, str] = {}
-    for row in expected_rows:
-        if row.id in missing_expected_ids:
-            expected_states[row.id] = "Missing - Expected"
-        else:
-            linked = next((item for item in scanned_rows if item.matched_expected_item_id == row.id), None)
-            expected_states[row.id] = linked.reconciliation_status if linked else "Present - Matched"
+    not_scanned = sum(1 for row in inventory_views["physical_devices"] if row["scan_state"] == "Not Scanned")
+    missing_after_reconcile = sum(1 for row in inventory_views["physical_devices"] if row["scan_state"] == "Missing - Expected")
 
     present_matched = sum(1 for item in scanned_rows if item.reconciliation_status == "Present - Matched")
     unexpected = sum(1 for item in scanned_rows if item.reconciliation_status == "Present - Unexpected")
     mismatches = sum(1 for item in scanned_rows if item.reconciliation_status == "Mismatch - Review")
     duplicate_scans = sum(1 for item in scanned_rows if item.reconciliation_status == "Duplicate - Review")
     unknown = sum(1 for item in scanned_rows if item.reconciliation_status == "Unknown - Review")
-    review_needed = mismatches + duplicate_scans + unknown + len(missing_expected_ids)
+    review_needed = mismatches + duplicate_scans + unknown + missing_after_reconcile + inventory_views["summary_counts"]["chromebook_source_mismatches"]
 
     return {
         "total_expected": len(expected_rows),
         "total_scanned": len(scanned_rows),
         "present_matched": present_matched,
-        "expected_missing": len(missing_expected_ids),
+        "expected_missing": missing_after_reconcile,
+        "not_scanned": not_scanned,
         "unexpected": unexpected,
         "mismatches": mismatches,
         "duplicate_scans": duplicate_scans,
         "review_needed": review_needed,
         "expected_states": expected_states,
+        "physical_expected_devices": inventory_views["summary_counts"]["physical_expected_devices"],
+        "raw_source_records": inventory_views["summary_counts"]["raw_source_records"],
+        "missing_after_reconcile": missing_after_reconcile,
+        "chromebook_source_matches": inventory_views["summary_counts"]["chromebook_source_matches"],
+        "chromebook_source_mismatches": inventory_views["summary_counts"]["chromebook_source_mismatches"],
+        "missing_in_incident_iq": inventory_views["summary_counts"]["missing_in_incident_iq"],
+        "missing_from_google_expected_ou": inventory_views["summary_counts"]["missing_from_google_expected_ou"],
     }
 
 
 def export_session_csv(db: Session, session_id: int) -> str:
+    """Export scanned inventory items with full session metadata."""
     session = get_session(db, session_id)
     if not session:
         return ""
@@ -402,26 +823,154 @@ def export_session_csv(db: Session, session_id: int) -> str:
         "campus",
         "room",
         "cart",
+        "session_type",
+        "expected_location_label",
+        "google_ou_path_display",
+        "incident_iq_location_name",
         "device_type",
+        "device_role",
         "asset_tag",
         "serial_number",
+        "scanned_status",
         "reconciliation_status",
         "matched_source_system",
         "comparison_notes",
+        "notes",
+        "created_at",
     ])
     for row in rows:
         writer.writerow([
             row.session_id,
-            row.campus,
-            row.room,
-            row.cart,
+            session.campus,
+            session.room,
+            session.cart,
+            session.session_type,
+            session.expected_location_label,
+            session.google_ou_path_display,
+            session.incident_iq_location_name,
             row.device_type,
+            row.device_role,
             row.asset_tag,
             row.serial_number,
+            row.status,
             row.reconciliation_status,
             row.matched_source_system,
             row.comparison_notes,
+            row.notes,
+            row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
         ])
+    return buffer.getvalue()
+
+
+def export_expected_csv(db: Session, session_id: int) -> str:
+    """Export expected inventory items for this session."""
+    session = get_session(db, session_id)
+    if not session:
+        return ""
+
+    rows = (
+        db.query(ExpectedInventoryItem)
+        .filter(ExpectedInventoryItem.session_id == session_id)
+        .order_by(ExpectedInventoryItem.id.asc())
+        .all()
+    )
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow([
+        "session_id",
+        "source_system",
+        "device_type",
+        "asset_tag",
+        "serial_number",
+        "external_id",
+        "location",
+        "org_unit_path",
+        "assigned_user",
+        "status",
+        "created_at",
+    ])
+    for row in rows:
+        writer.writerow([
+            row.session_id,
+            row.source_system,
+            row.device_type,
+            row.asset_tag,
+            row.serial_number,
+            row.external_id,
+            row.location,
+            row.org_unit_path,
+            row.assigned_user,
+            row.status,
+            row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
+        ])
+    return buffer.getvalue()
+
+
+def export_reconciliation_csv(db: Session, session_id: int) -> str:
+    """Export a merged reconciliation report: expected vs scanned side by side."""
+    session = get_session(db, session_id)
+    if not session:
+        return ""
+
+    summary = reconcile_session(db, session_id)
+    expected_rows = (
+        db.query(ExpectedInventoryItem)
+        .filter(
+            ExpectedInventoryItem.session_id == session_id,
+            or_(ExpectedInventoryItem.asset_tag.is_not(None), ExpectedInventoryItem.serial_number.is_not(None)),
+        )
+        .order_by(ExpectedInventoryItem.id.asc())
+        .all()
+    )
+    scanned_rows = db.query(InventoryItem).filter(InventoryItem.session_id == session_id).all()
+    scanned_by_expected: dict[int, InventoryItem] = {
+        item.matched_expected_item_id: item for item in scanned_rows if item.matched_expected_item_id
+    }
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow([
+        "session_id",
+        "expected_source",
+        "expected_device_type",
+        "expected_asset_tag",
+        "expected_serial",
+        "scanned_device_type",
+        "scanned_asset_tag",
+        "scanned_serial",
+        "reconciliation_status",
+        "comparison_notes",
+    ])
+    for exp in expected_rows:
+        scan = scanned_by_expected.get(exp.id)
+        scan_state = summary["expected_states"].get(exp.id, "Not Scanned")
+        writer.writerow([
+            session_id,
+            exp.source_system,
+            exp.device_type,
+            exp.asset_tag,
+            exp.serial_number,
+            scan.device_type if scan else "",
+            scan.asset_tag if scan else "",
+            scan.serial_number if scan else "",
+            scan_state,
+            scan.comparison_notes if scan else "",
+        ])
+    # Add unexpected scans at the bottom
+    for item in scanned_rows:
+        if item.matched_expected_item_id is None:
+            writer.writerow([
+                session_id,
+                "",
+                "",
+                "",
+                "",
+                item.device_type,
+                item.asset_tag,
+                item.serial_number,
+                item.reconciliation_status,
+                item.comparison_notes,
+            ])
     return buffer.getvalue()
 
 
@@ -429,9 +978,61 @@ def mark_session_complete(db: Session, session_id: int) -> None:
     session = get_session(db, session_id)
     if not session:
         return
-    session.status = "completed"
+    session.status = "Completed"
     db.add(session)
     db.commit()
+    _create_audit_log(
+        db=db,
+        actor=settings.default_actor,
+        action="session_complete",
+        session=session,
+        source_system="System",
+        result="success",
+        details="Session marked as Completed.",
+    )
+
+
+def reopen_session(db: Session, session_id: int) -> None:
+    session = get_session(db, session_id)
+    if not session:
+        return
+    session.status = "Open"
+    db.add(session)
+    db.commit()
+    _create_audit_log(
+        db=db,
+        actor=settings.default_actor,
+        action="session_reopen",
+        session=session,
+        source_system="System",
+        result="success",
+        details="Session reopened.",
+    )
+
+
+def run_reconcile_session(db: Session, session_id: int) -> dict:
+    """Explicitly reconcile: compute summary, set status to Reconciled, and log."""
+    summary = reconcile_session(db, session_id)
+    session = get_session(db, session_id)
+    if session:
+        session.status = "Reconciled"
+        db.add(session)
+        db.commit()
+        _create_audit_log(
+            db=db,
+            actor=settings.default_actor,
+            action="session_reconcile",
+            session=session,
+            source_system="System",
+            result="success",
+            details=(
+                f"Reconciled: {summary['present_matched']} matched, "
+                f"{summary['expected_missing']} missing, "
+                f"{summary['unexpected']} unexpected, "
+                f"{summary['mismatches']} mismatches."
+            ),
+        )
+    return summary
 
 
 def seed_default_location_mappings(db: Session) -> None:
@@ -493,6 +1094,88 @@ def _detect_duplicate_scan(db: Session, session_id: int, asset_tag: str | None, 
         if query.filter(func.lower(InventoryItem.asset_tag) == asset_tag.lower()).first():
             return True
     return False
+
+
+def _search_incident_iq_with_fallback(
+    connector: MockIncidentIQConnector,
+    asset_tag: str | None,
+    serial_number: str | None,
+    is_chromebook: bool,
+) -> tuple[dict, str | None]:
+    """Search Incident IQ with cross-field fallback for non-Chromebook assets."""
+    result = connector.search_asset(asset_tag=asset_tag, serial_number=serial_number)
+    if result.get("found"):
+        if asset_tag and result.get("asset_tag") == asset_tag:
+            return result, "Matched in Incident IQ by asset tag."
+        if serial_number and result.get("serial_number") == serial_number:
+            return result, "Matched in Incident IQ by serial number."
+        return result, None
+
+    if is_chromebook:
+        return result, None
+
+    if asset_tag and not serial_number:
+        swapped = connector.search_asset(asset_tag=None, serial_number=asset_tag)
+        if swapped.get("found"):
+            return swapped, "Matched in Incident IQ by serial number using the provided asset tag value."
+
+    if serial_number and not asset_tag:
+        swapped = connector.search_asset(asset_tag=serial_number, serial_number=None)
+        if swapped.get("found"):
+            return swapped, "Matched in Incident IQ by asset tag using the provided serial number value."
+
+    return result, None
+
+
+def log_scan_error(
+    db: Session,
+    session: InventorySession,
+    message: str,
+    device_type: str | None,
+    asset_tag: str | None,
+    serial_number: str | None,
+) -> None:
+    _create_audit_log(
+        db=db,
+        actor=settings.default_actor,
+        action="Scan Error",
+        session=session,
+        source_system="System",
+        result="error",
+        details=message,
+        device_type=device_type,
+        asset_tag=asset_tag,
+        serial_number=serial_number,
+    )
+
+
+def assign_mapping_to_session(db: Session, session_id: int, mapping_id: int) -> dict:
+    session = get_session(db, session_id)
+    mapping = get_location_mapping(db, mapping_id)
+    if not session or not mapping:
+        return {"assigned": False, "preload": {"total": 0, "google_count": 0, "iiq_count": 0}}
+
+    session.location_mapping_id = mapping.id
+    session.google_ou_path_display = mapping.google_ou_path_display
+    session.google_ou_path_api = mapping.google_ou_path_api
+    session.incident_iq_location_id = mapping.incident_iq_location_id
+    session.incident_iq_location_name = mapping.incident_iq_location_name
+    session.expected_location_label = mapping.expected_location_label
+    session.status = "Open"
+    db.add(session)
+    db.commit()
+
+    preload = preload_expected_inventory(db, session.id)
+    _create_audit_log(
+        db=db,
+        actor=settings.default_actor,
+        action="mapping_assigned",
+        session=session,
+        source_system="Local Mapping",
+        result="success",
+        details=f"Assigned mapping #{mapping.id} to session and preloaded expected inventory.",
+    )
+    return {"assigned": True, "preload": preload}
 
 
 def _create_audit_log(
