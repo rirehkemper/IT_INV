@@ -12,6 +12,7 @@ templates = Jinja2Templates(directory="app/templates")
 
 
 @router.get("/", response_class=HTMLResponse)
+@router.get("/dashboard", response_class=HTMLResponse)
 def dashboard(request: Request, db: Session = Depends(get_db)):
     recent_sessions = list_sessions(db, limit=10)
     recent_logs = list_audit_logs(db, limit=10)

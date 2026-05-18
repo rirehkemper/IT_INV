@@ -5,3 +5,4 @@ sqlalchemy==2.0.36
 python-dotenv==1.0.1
 python-multipart==0.0.12
 pydantic-settings==2.7.0
+httpx==0.28.1

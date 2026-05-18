@@ -18,7 +18,56 @@
         {% endif %}
     </div>
     <div class="d-flex flex-wrap gap-2">
-        <div class="col-12">
+        {% if session.status != 'Completed' %}
+        <form method="post" action="/sessions/{{ session.id }}/refresh" class="d-inline">
+            <button class="btn btn-outline-primary btn-sm" type="submit">Refresh Expected Inventory</button>
+        </form>
+        <form method="post" action="/sessions/{{ session.id }}/reconcile" class="d-inline">
+            <button class="btn btn-outline-secondary btn-sm" type="submit">Reconcile Session</button>
+        </form>
+        {% endif %}
+        <div class="dropdown">
+            <button class="btn btn-outline-success btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown">Export CSV</button>
+            <ul class="dropdown-menu">
+                <li><a class="dropdown-item" href="/sessions/{{ session.id }}/export/scanned">Scanned Inventory</a></li>
+                <li><a class="dropdown-item" href="/sessions/{{ session.id }}/export/expected">Expected Inventory</a></li>
+                <li><a class="dropdown-item" href="/sessions/{{ session.id }}/export/reconciliation">Reconciliation Report</a></li>
+            </ul>
+        </div>
+        <a href="/sessions/{{ session.id }}/report" class="btn btn-outline-info btn-sm">View Report</a>
+        {% if session.status == 'Completed' %}
+        <form method="post" action="/sessions/{{ session.id }}/reopen" class="d-inline">
+            <button class="btn btn-warning btn-sm" type="submit">Reopen Session</button>
+        </form>
+        {% else %}
+        <form method="post" action="/sessions/{{ session.id }}/complete" class="d-inline">
+            <button class="btn btn-success btn-sm" type="submit">Mark Session Complete</button>
+        </form>
+        {% endif %}
+    </div>
+</div>
+
+{% if has_duplicates %}
+<div class="alert alert-warning d-flex align-items-center" role="alert">
+    <strong>Duplicate scans detected.</strong>&nbsp;One or more items were scanned more than once. Review items marked <em>Duplicate - Review</em> below.
+</div>
+{% endif %}
+
+{% if session.status == 'Unmapped - Review' %}
+<div class="card border-warning mb-3">
+    <div class="card-body">
+        <h5 class="card-title text-warning mb-2">Location mapping was not found.</h5>
+        <p class="card-text mb-2">Expected inventory cannot be preloaded until this session is mapped.</p>
+        <div class="small mb-3">
+            <div><strong>Campus submitted:</strong> {{ session.campus or '-' }}</div>
+            <div><strong>Session type submitted:</strong> {{ session.session_type or '-' }}</div>
+            <div><strong>Room submitted:</strong> {{ session.room or '-' }}</div>
+            <div><strong>Cart submitted:</strong> {{ session.cart or '-' }}</div>
+        </div>
+        <p class="mb-0">Suggested next action: create or select a LocationMapping.</p>
+        <div class="mt-2">
+            <a href="/sessions/{{ session.id }}/find-mapping" class="btn btn-warning btn-sm">Find / Assign Mapping</a>
+        </div>
     </div>
 </div>
 {% endif %}
