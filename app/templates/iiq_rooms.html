@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+    <div>
+        <h3 class="mb-0">Incident IQ Room Sync</h3>
+        <div class="text-muted small">Import IIQ rooms into local location mappings so classroom sessions can preload real IIQ inventory.</div>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="/mappings" class="btn btn-outline-secondary">Back to Mappings</a>
+        {% if result.success %}
+        <form method="post" action="/mappings/import-iiq-rooms" class="d-inline">
+            <button class="btn btn-primary" type="submit">Create / Update Mappings</button>
+        </form>
+        {% endif %}
+    </div>
+</div>
+
+{% if not result.success %}
+<div class="alert alert-danger">
+    <strong>IIQ room load failed.</strong> {{ result.message or result.error or 'Unknown error' }}
+    {% if result.status_code %}<div class="small">Status code: {{ result.status_code }}</div>{% endif %}
+</div>
+{% else %}
+<div class="alert alert-info">
+    Loaded {{ result.normalized_count or preview|length }} room record(s) from Incident IQ. Review the preview, then import/update mappings. Existing Google OU paths are preserved during sync.
+</div>
+{% endif %}
+
+<div class="card mb-3">
+    <div class="card-header bg-white d-flex justify-content-between align-items-center">
+        <h5 class="mb-0">Preview</h5>
+        <span class="badge text-bg-secondary">{{ preview|length }} rows</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-striped table-hover align-middle mb-0">
+            <thead>
+                <tr>
+                    <th>Import Action</th>
+                    <th>Campus Guess</th>
+                    <th>School Prefix</th>
+                    <th>Room</th>
+                    <th>IIQ Location</th>
+                    <th>IIQ Room ID</th>
+                    <th>Existing Mapping</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for row in preview %}
+                <tr>
+                    <td>
+                        {% if row.existing_mapping %}
+                            <span class="badge text-bg-warning">Update</span>
+                        {% else %}
+                            <span class="badge text-bg-success">Create</span>
+                        {% endif %}
+                    </td>
+                    <td>{{ row.campus }}</td>
+                    <td>{{ row.school_prefix or '-' }}</td>
+                    <td>{{ row.room.room_name or '-' }} <span class="text-muted small">({{ row.room_value or '-' }})</span></td>
+                    <td>{{ row.room.label or '-' }}</td>
+                    <td><code class="small">{{ row.room.room_id or '-' }}</code></td>
+                    <td>
+                        {% if row.existing_mapping %}
+                            <a href="/mappings/{{ row.existing_mapping.id }}">#{{ row.existing_mapping.id }}</a>
+                            <span class="text-muted small">{{ row.existing_mapping.expected_location_label or row.existing_mapping.room_label or '' }}</span>
+                        {% else %}
+                            <span class="text-muted">None</span>
+                        {% endif %}
+                    </td>
+                </tr>
+            {% else %}
+                <tr><td colspan="7" class="text-center text-muted py-4">No rooms returned.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div class="alert alert-warning small">
+    Implementation note: because Incident IQ does not expose a reliable server-side room filter for assets, classroom mappings store the IIQ <strong>LocationRoomId</strong> in the existing <code>incident_iq_location_id</code> field. The app then pulls IIQ assets with pagination and filters locally by this room ID.
+</div>
+{% endblock %}

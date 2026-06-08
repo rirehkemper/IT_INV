@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+    <h3 class="mb-0">Mapping #{{ mapping.id }}</h3>
+    <div class="d-flex gap-2">
+        <a href="/mappings" class="btn btn-outline-secondary btn-sm">Back to Mappings</a>
+        <a href="/mappings/{{ mapping.id }}/edit" class="btn btn-primary btn-sm">Edit</a>
+        <form method="post" action="/mappings/{{ mapping.id }}/toggle-active" class="d-inline">
+            {% if mapping.is_active %}
+                <button class="btn btn-outline-warning btn-sm" type="submit">Deactivate</button>
+            {% else %}
+                <button class="btn btn-outline-success btn-sm" type="submit">Activate</button>
+            {% endif %}
+        </form>
+    </div>
+</div>
+
+<div class="row g-3">
+    <div class="col-12 col-md-6">
+        <div class="card h-100">
+            <div class="card-header bg-white"><h5 class="mb-0">Location Info</h5></div>
+            <div class="card-body">
+                <table class="table table-sm mb-0">
+                    <tbody>
+                        <tr><th>Campus</th><td>{{ mapping.campus }}</td></tr>
+                        <tr><th>School Prefix</th><td>{{ mapping.school_prefix or '-' }}</td></tr>
+                        <tr><th>Mapping Type</th><td>
+                            {% if mapping.mapping_type == 'Room OU' %}
+                                <span class="badge text-bg-primary">Room OU</span>
+                            {% elif mapping.mapping_type == 'Cart OU' %}
+                                <span class="badge text-bg-info">Cart OU</span>
+                            {% elif mapping.mapping_type == 'Storage OU' %}
+                                <span class="badge text-bg-secondary">Storage OU</span>
+                            {% elif mapping.mapping_type == 'Repair OU' %}
+                                <span class="badge text-bg-warning">Repair OU</span>
+                            {% elif mapping.mapping_type == 'Holding Pattern OU' %}
+                                <span class="badge text-bg-dark">Holding Pattern OU</span>
+                            {% else %}
+                                <span class="badge text-bg-secondary">{{ mapping.mapping_type }}</span>
+                            {% endif %}
+                        </td></tr>
+                        <tr><th>Room</th><td>{{ mapping.room or '-' }}</td></tr>
+                        <tr><th>Room Label</th><td>{{ mapping.room_label or '-' }}</td></tr>
+                        <tr><th>Cart</th><td>{{ mapping.cart or '-' }}</td></tr>
+                        <tr><th>Cart Label</th><td>{{ mapping.cart_label or '-' }}</td></tr>
+                        <tr><th>Expected Location Label</th><td>{{ mapping.expected_location_label or '-' }}</td></tr>
+                        <tr><th>Active</th><td>
+                            {% if mapping.is_active %}
+                                <span class="badge text-bg-success">Active</span>
+                            {% else %}
+                                <span class="badge text-bg-secondary">Inactive</span>
+                            {% endif %}
+                        </td></tr>
+                        <tr><th>Notes</th><td>{{ mapping.notes or '-' }}</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+    <div class="col-12 col-md-6">
+        <div class="card h-100">
+            <div class="card-header bg-white"><h5 class="mb-0">System Connections</h5></div>
+            <div class="card-body">
+                <table class="table table-sm mb-0">
+                    <tbody>
+                        <tr><th>Google OU (Display)</th><td class="text-break">{{ mapping.google_ou_path_display or '-' }}</td></tr>
+                        <tr><th>Google OU (API)</th><td class="text-break small text-muted">{{ mapping.google_ou_path_api or '-' }}</td></tr>
+                        <tr><th>Incident IQ Location ID</th><td>{{ mapping.incident_iq_location_id or '-' }}</td></tr>
+                        <tr><th>Incident IQ Location Name</th><td>{{ mapping.incident_iq_location_name or '-' }}</td></tr>
+                        <tr><th>Created</th><td>{{ mapping.created_at.strftime('%Y-%m-%d %H:%M') if mapping.created_at else '-' }}</td></tr>
+                        <tr><th>Updated</th><td>{{ mapping.updated_at.strftime('%Y-%m-%d %H:%M') if mapping.updated_at else '-' }}</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

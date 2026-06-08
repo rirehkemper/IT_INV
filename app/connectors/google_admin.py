@@ -115,3 +115,39 @@ class MockGoogleAdminConnector:
             "enabled": False,
             "message": "Google Admin update is not enabled in milestone 1.",
         }
+
+    def update_chromeos_device_metadata(
+        self,
+        device_id: str | None = None,
+        serial_number: str | None = None,
+        annotated_asset_id: str | None = None,
+        annotated_location: str | None = None,
+        annotated_user: str | None = None,
+        notes: str | None = None,
+    ) -> dict:
+        return {
+            "success": True,
+            "mock": True,
+            "message": "Mock Google update completed",
+            "device_id": device_id,
+            "serial_number": serial_number,
+            "annotated_asset_id": annotated_asset_id,
+            "annotated_location": annotated_location,
+            "annotated_user": annotated_user,
+            "notes": notes,
+        }
+
+    def move_chromeos_device_to_ou(
+        self,
+        device_id: str | None = None,
+        serial_number: str | None = None,
+        org_unit_path: str | None = None,
+    ) -> dict:
+        return {
+            "success": True,
+            "mock": True,
+            "message": "Mock Google update completed",
+            "device_id": device_id,
+            "serial_number": serial_number,
+            "org_unit_path": org_unit_path,
+        }

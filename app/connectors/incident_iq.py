@@ -12,7 +12,9 @@ class MockIncidentIQConnector:
                 "device_type": "Chromebook",
                 "location": "Kuban > Room 14",
                 "status": "In Service",
-                "assigned_user": "teacher_kes14@district.example",
+                "assigned_user": "Student One",
+                "assigned_user_email": "student.one@example.local",
+                "assigned_user_id": "stu-001",
             },
             {
                 "found": True,
@@ -23,7 +25,9 @@ class MockIncidentIQConnector:
                 "device_type": "Chromebook",
                 "location": "Kuban > Room 14",
                 "status": "In Service",
-                "assigned_user": "teacher_kes14@district.example",
+                "assigned_user": "Student Two",
+                "assigned_user_email": "student.two@example.local",
+                "assigned_user_id": "stu-002",
             },
             {
                 "found": True,
@@ -34,7 +38,9 @@ class MockIncidentIQConnector:
                 "device_type": "Phone",
                 "location": "Kuban > Room 14",
                 "status": "In Service",
-                "assigned_user": None,
+                "assigned_user": "Room 14",
+                "assigned_user_email": None,
+                "assigned_user_id": "room-kuban-14",
             },
             {
                 "found": True,
@@ -45,7 +51,9 @@ class MockIncidentIQConnector:
                 "device_type": "Smart Panel",
                 "location": "Kuban > Room 14",
                 "status": "In Service",
-                "assigned_user": None,
+                "assigned_user": "Room 14",
+                "assigned_user_email": None,
+                "assigned_user_id": "room-kuban-14",
             },
             {
                 "found": True,
@@ -56,7 +64,9 @@ class MockIncidentIQConnector:
                 "device_type": "Windows PC",
                 "location": "Kuban > Room 14",
                 "status": "In Service",
-                "assigned_user": None,
+                "assigned_user": "Teacher KES14",
+                "assigned_user_email": "teacher.kes14@example.local",
+                "assigned_user_id": "staff-kes14",
             },
         ],
         "IIQ-SES-RM31": [
@@ -69,7 +79,9 @@ class MockIncidentIQConnector:
                 "device_type": "Chromebook",
                 "location": "Sullivan > Room 31",
                 "status": "In Service",
-                "assigned_user": "teacher_ses31@district.example",
+                "assigned_user": "Student Three",
+                "assigned_user_email": "student.three@example.local",
+                "assigned_user_id": "stu-101",
             },
             {
                 "found": True,
@@ -80,7 +92,9 @@ class MockIncidentIQConnector:
                 "device_type": "Chromebook",
                 "location": "Sullivan > Room 31",
                 "status": "In Service",
-                "assigned_user": "teacher_ses31@district.example",
+                "assigned_user": "Student Four",
+                "assigned_user_email": "student.four@example.local",
+                "assigned_user_id": "stu-102",
             },
             {
                 "found": True,
@@ -91,7 +105,9 @@ class MockIncidentIQConnector:
                 "device_type": "Phone",
                 "location": "Sullivan > Room 31",
                 "status": "In Service",
-                "assigned_user": None,
+                "assigned_user": "Room 31",
+                "assigned_user_email": None,
+                "assigned_user_id": "room-sullivan-31",
             },
             {
                 "found": True,
@@ -102,7 +118,9 @@ class MockIncidentIQConnector:
                 "device_type": "Projector",
                 "location": "Sullivan > Room 31",
                 "status": "In Service",
-                "assigned_user": None,
+                "assigned_user": "Room 31",
+                "assigned_user_email": None,
+                "assigned_user_id": "room-sullivan-31",
             },
             {
                 "found": True,
@@ -113,7 +131,9 @@ class MockIncidentIQConnector:
                 "device_type": "Windows PC",
                 "location": "Sullivan > Room 31",
                 "status": "In Service",
-                "assigned_user": None,
+                "assigned_user": "Teacher SES31",
+                "assigned_user_email": "teacher.ses31@example.local",
+                "assigned_user_id": "staff-ses31",
             },
         ],
     }
@@ -142,16 +162,50 @@ class MockIncidentIQConnector:
             "location": None,
             "status": "NOT_FOUND",
             "assigned_user": None,
+            "assigned_user_email": None,
+            "assigned_user_id": None,
         }
 
-    def create_asset(self, *args, **kwargs) -> dict:
+    def create_asset(
+        self,
+        device_type: str,
+        asset_tag: str | None = None,
+        serial_number: str | None = None,
+        location_id: str | None = None,
+        assigned_user: str | None = None,
+        notes: str | None = None,
+    ) -> dict:
         return {
-            "enabled": False,
-            "message": "Incident IQ create is not enabled in milestone 1.",
+            "success": True,
+            "mock": True,
+            "message": "Mock Incident IQ update completed",
+            "device_type": device_type,
+            "asset_tag": asset_tag,
+            "serial_number": serial_number,
+            "location_id": location_id,
+            "assigned_user": assigned_user,
+            "notes": notes,
         }
 
-    def update_asset(self, *args, **kwargs) -> dict:
+    def update_asset(
+        self,
+        asset_id: str | None = None,
+        asset_tag: str | None = None,
+        serial_number: str | None = None,
+        location_id: str | None = None,
+        status: str | None = None,
+        assigned_user: str | None = None,
+        notes: str | None = None,
+    ) -> dict:
         return {
-            "enabled": False,
-            "message": "Incident IQ update is not enabled in milestone 1.",
+            "success": True,
+            "mock": True,
+            "message": "Mock Incident IQ update completed",
+            "asset_id": asset_id,
+            "asset_tag": asset_tag,
+            "serial_number": serial_number,
+            "location_id": location_id,
+            "status": status,
+            "assigned_user": assigned_user,
+            "notes": notes,
         }

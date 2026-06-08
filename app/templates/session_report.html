@@ -1,0 +1,292 @@
+{% extends "base.html" %}
+{% block content %}
+<style>
+@media print {
+    .no-print { display: none !important; }
+    .card { break-inside: avoid; }
+    body { font-size: 12px; }
+}
+</style>
+
+<div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2 no-print">
+    <h3 class="mb-0">Inventory Report &ndash; Session #{{ session.id }}</h3>
+    <div class="d-flex gap-2">
+        <a href="/sessions/{{ session.id }}" class="btn btn-outline-secondary btn-sm">Back to Session</a>
+        <button class="btn btn-primary btn-sm" onclick="window.print()">Print Report</button>
+    </div>
+</div>
+
+{# --- Session Metadata --- #}
+<div class="row g-3 mb-3">
+    <div class="col-12 col-md-6">
+        <div class="card h-100">
+            <div class="card-header bg-white"><h5 class="mb-0">Session Details</h5></div>
+            <div class="card-body">
+                <table class="table table-sm mb-0">
+                    <tbody>
+                        <tr><th>Session ID</th><td>{{ session.id }}</td></tr>
+                        <tr><th>Campus</th><td>{{ session.campus }}</td></tr>
+                        <tr><th>Type</th><td>{{ session.session_type }}</td></tr>
+                        <tr><th>School Prefix</th><td>{{ session.school_prefix or '-' }}</td></tr>
+                        <tr><th>Room</th><td>{{ session.room or '-' }}</td></tr>
+                        <tr><th>Cart</th><td>{{ session.cart or '-' }}</td></tr>
+                        <tr><th>Assigned User</th><td>{{ session.assigned_user or '-' }}</td></tr>
+                        <tr><th>Status</th><td>{{ session.status }}</td></tr>
+                        <tr><th>Created</th><td>{{ session.created_at.strftime('%Y-%m-%d %H:%M') if session.created_at else '-' }}</td></tr>
+                        <tr><th>Notes</th><td>{{ session.notes or '-' }}</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+    <div class="col-12 col-md-6">
+        <div class="card h-100">
+            <div class="card-header bg-white"><h5 class="mb-0">Location Mapping</h5></div>
+            <div class="card-body">
+                <table class="table table-sm mb-0">
+                    <tbody>
+                        <tr><th>Expected Label</th><td>{{ session.expected_location_label or '-' }}</td></tr>
+                        <tr><th>Google OU (Display)</th><td class="text-break">{{ session.google_ou_path_display or 'Unmapped - Review' }}</td></tr>
+                        <tr><th>Google OU (API)</th><td class="text-break small text-muted">{{ session.google_ou_path_api or '-' }}</td></tr>
+                        <tr><th>Incident IQ Location</th><td>{{ session.incident_iq_location_name or 'Unmapped - Review' }}</td></tr>
+                        <tr><th>IIQ Location ID</th><td class="text-muted small">{{ session.incident_iq_location_id or '-' }}</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+{# --- Reconciliation Summary --- #}
+<div class="card mb-3">
+    <div class="card-header bg-white"><h5 class="mb-0">Reconciliation Summary</h5></div>
+    <div class="card-body">
+        <div class="row g-2 text-center">
+            <div class="col-6 col-md-3"><div class="border rounded p-2"><div class="fs-4 fw-bold">{{ summary.total_expected }}</div><div class="text-muted small">Expected</div></div></div>
+            <div class="col-6 col-md-3"><div class="border rounded p-2"><div class="fs-4 fw-bold">{{ summary.total_scanned }}</div><div class="text-muted small">Scanned</div></div></div>
+            <div class="col-6 col-md-3"><div class="border rounded p-2 border-success"><div class="fs-4 fw-bold text-success">{{ summary.present_matched }}</div><div class="text-muted small">Present - Matched</div></div></div>
+            <div class="col-6 col-md-3"><div class="border rounded p-2 border-danger"><div class="fs-4 fw-bold text-danger">{{ summary.expected_missing }}</div><div class="text-muted small">Missing - Expected</div></div></div>
+            <div class="col-6 col-md-3"><div class="border rounded p-2"><div class="fs-4 fw-bold text-primary">{{ summary.unexpected }}</div><div class="text-muted small">Present - Unexpected</div></div></div>
+            <div class="col-6 col-md-3"><div class="border rounded p-2 border-warning"><div class="fs-4 fw-bold text-warning">{{ summary.mismatches }}</div><div class="text-muted small">Mismatch - Review</div></div></div>
+            <div class="col-6 col-md-3"><div class="border rounded p-2 border-warning"><div class="fs-4 fw-bold text-warning">{{ summary.duplicate_scans }}</div><div class="text-muted small">Duplicate - Review</div></div></div>
+            <div class="col-6 col-md-3"><div class="border rounded p-2 border-danger"><div class="fs-4 fw-bold text-danger">{{ summary.review_needed }}</div><div class="text-muted small">Total Review Needed</div></div></div>
+        </div>
+    </div>
+</div>
+
+{# --- Missing Devices --- #}
+{% if missing_items %}
+<div class="card mb-3">
+    <div class="card-header bg-white d-flex justify-content-between">
+        <h5 class="mb-0">Missing Devices ({{ missing_items | length }})</h5>
+        <span class="badge text-bg-danger">Expected but not scanned</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-striped mb-0">
+            <thead><tr><th>Source</th><th>Device Type</th><th>Asset Tag</th><th>Serial Number</th><th>Location / OU</th><th>Assigned User</th><th>User ID</th></tr></thead>
+            <tbody>
+            {% for item in missing_items %}
+                <tr>
+                    <td>{{ item.source_system }}</td>
+                    <td>{{ item.device_type or '-' }}</td>
+                    <td>{{ item.asset_tag or '-' }}</td>
+                    <td>{{ item.serial_number or '-' }}</td>
+                    <td>{{ item.org_unit_path or item.location or '-' }}</td>
+                    <td>{{ item.assigned_user or '-' }}</td>
+                    <td>{{ item.assigned_user_id or '-' }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+
+{# --- Unexpected Devices --- #}
+{% if unexpected_items %}
+<div class="card mb-3">
+    <div class="card-header bg-white d-flex justify-content-between">
+        <h5 class="mb-0">Unexpected Devices ({{ unexpected_items | length }})</h5>
+        <span class="badge text-bg-primary">Scanned but not in expected inventory</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-striped mb-0">
+            <thead><tr><th>Device Type</th><th>Asset Tag</th><th>Serial Number</th><th>Assigned User</th><th>Notes</th></tr></thead>
+            <tbody>
+            {% for item in unexpected_items %}
+                <tr>
+                    <td>{{ item.device_type or '-' }}</td>
+                    <td>{{ item.asset_tag or '-' }}</td>
+                    <td>{{ item.serial_number or '-' }}</td>
+                    <td>{{ item.assigned_user or '-' }}</td>
+                    <td>{{ item.comparison_notes or '-' }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+
+{# --- Mismatches --- #}
+{% if mismatch_items %}
+<div class="card mb-3">
+    <div class="card-header bg-white d-flex justify-content-between">
+        <h5 class="mb-0">Mismatches ({{ mismatch_items | length }})</h5>
+        <span class="badge text-bg-warning">Require review</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-striped mb-0">
+            <thead><tr><th>Device Type</th><th>Asset Tag</th><th>Serial Number</th><th>Matched Source</th><th>Comparison Notes</th></tr></thead>
+            <tbody>
+            {% for item in mismatch_items %}
+                <tr>
+                    <td>{{ item.device_type or '-' }}</td>
+                    <td>{{ item.asset_tag or '-' }}</td>
+                    <td>{{ item.serial_number or '-' }}</td>
+                    <td>{{ item.matched_source_system or '-' }}</td>
+                    <td>{{ item.comparison_notes or '-' }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+
+{# --- Duplicate Scans --- #}
+{% if duplicate_items %}
+<div class="card mb-3">
+    <div class="card-header bg-white d-flex justify-content-between">
+        <h5 class="mb-0">Duplicate Scans ({{ duplicate_items | length }})</h5>
+        <span class="badge text-bg-warning">Same asset scanned multiple times</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-striped mb-0">
+            <thead><tr><th>Device Type</th><th>Asset Tag</th><th>Serial Number</th><th>Notes</th></tr></thead>
+            <tbody>
+            {% for item in duplicate_items %}
+                <tr>
+                    <td>{{ item.device_type or '-' }}</td>
+                    <td>{{ item.asset_tag or '-' }}</td>
+                    <td>{{ item.serial_number or '-' }}</td>
+                    <td>{{ item.comparison_notes or '-' }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+
+{# --- Full Expected Inventory --- #}
+<div class="card mb-3">
+    <div class="card-header bg-white">
+        <h5 class="mb-0">Expected Inventory ({{ expected_items | length }})</h5>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-striped mb-0">
+            <thead><tr><th>Source</th><th>Device Type</th><th>Asset Tag</th><th>Serial</th><th>Location / OU</th><th>Assigned User</th><th>User Email</th><th>User ID</th><th>Assignment Source</th><th>Scan State</th></tr></thead>
+            <tbody>
+            {% for item in expected_items %}
+                {% set scan_state = summary.expected_states.get(item.id, 'Not Scanned') %}
+                <tr>
+                    <td>{{ item.source_system }}</td>
+                    <td>{{ item.device_type or '-' }}</td>
+                    <td>{{ item.asset_tag or '-' }}</td>
+                    <td>{{ item.serial_number or '-' }}</td>
+                    <td>{{ item.org_unit_path or item.location or '-' }}</td>
+                    <td>{{ item.assigned_user or '-' }}</td>
+                    <td class="small text-muted">{{ item.assigned_user_email or '-' }}</td>
+                    <td>{{ item.assigned_user_id or '-' }}</td>
+                    <td>{{ item.assignment_source or '-' }}</td>
+                    <td>
+                        {% if scan_state == 'Present - Matched' %}
+                            <span class="badge text-bg-success">Present - Matched</span>
+                        {% elif scan_state == 'Missing - Expected' %}
+                            <span class="badge text-bg-danger">Missing - Expected</span>
+                        {% elif 'Review' in scan_state %}
+                            <span class="badge text-bg-warning">{{ scan_state }}</span>
+                        {% else %}
+                            <span class="badge text-bg-secondary">Not Scanned</span>
+                        {% endif %}
+                    </td>
+                </tr>
+            {% else %}
+                <tr><td colspan="10" class="text-center text-muted py-3">No expected inventory loaded.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-header bg-white">
+        <h5 class="mb-0">Chromebook Assignment Comparison ({{ chromebook_comparison | length }})</h5>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-striped mb-0">
+            <thead><tr><th>Asset Tag</th><th>Serial</th><th>Google Annotated User</th><th>IIQ Assigned User</th><th>Assignment Match Status</th><th>Recommended Action</th></tr></thead>
+            <tbody>
+            {% for row in chromebook_comparison %}
+                <tr>
+                    <td>{{ row.google_asset_tag or row.iiq_asset_tag or '-' }}</td>
+                    <td>{{ row.google_serial or row.iiq_serial or '-' }}</td>
+                    <td>{{ row.google_annotated_user or '-' }}</td>
+                    <td>{{ row.iiq_assigned_user or '-' }}</td>
+                    <td>{{ row.assignment_match_status }}</td>
+                    <td>{{ row.recommended_action }}</td>
+                </tr>
+            {% else %}
+                <tr><td colspan="6" class="text-center text-muted py-3">No Chromebook comparison rows.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+{# --- All Scanned Items --- #}
+<div class="card mb-3">
+    <div class="card-header bg-white">
+        <h5 class="mb-0">All Scanned Items ({{ session.items | length }})</h5>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-striped mb-0">
+            <thead><tr><th>Device Type</th><th>Asset Tag</th><th>Serial</th><th>Assigned User</th><th>User Email</th><th>User ID</th><th>Reconciliation Status</th><th>Matched Source</th><th>Notes</th></tr></thead>
+            <tbody>
+            {% for item in session.items %}
+                <tr>
+                    <td>{{ item.device_type or '-' }}</td>
+                    <td>{{ item.asset_tag or '-' }}</td>
+                    <td>{{ item.serial_number or '-' }}</td>
+                    <td>{{ item.assigned_user or '-' }}</td>
+                    <td class="small text-muted">{{ item.assigned_user_email or '-' }}</td>
+                    <td>{{ item.assigned_user_id or '-' }}</td>
+                    <td>
+                        {% if item.reconciliation_status == 'Present - Matched' %}
+                            <span class="badge text-bg-success">Present - Matched</span>
+                        {% elif item.reconciliation_status == 'Present - Unexpected' %}
+                            <span class="badge text-bg-primary">Present - Unexpected</span>
+                        {% elif item.reconciliation_status == 'Missing - Expected' %}
+                            <span class="badge text-bg-danger">Missing - Expected</span>
+                        {% elif 'Review' in item.reconciliation_status %}
+                            <span class="badge text-bg-warning">{{ item.reconciliation_status }}</span>
+                        {% else %}
+                            <span class="badge text-bg-secondary">{{ item.reconciliation_status }}</span>
+                        {% endif %}
+                    </td>
+                    <td>{{ item.matched_source_system or '-' }}</td>
+                    <td class="small">{{ item.comparison_notes or '-' }}</td>
+                </tr>
+            {% else %}
+                <tr><td colspan="9" class="text-center text-muted py-3">No devices scanned.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div class="text-end text-muted small no-print">
+    Report generated for Session #{{ session.id }} &ndash; {{ session.campus }}
+</div>
+{% endblock %}

@@ -19,13 +19,22 @@
             <ul class="navbar-nav ms-auto mb-2 mb-lg-0">
                 <li class="nav-item"><a class="nav-link" href="/">Dashboard</a></li>
                 <li class="nav-item"><a class="nav-link" href="/sessions/new">Start Session</a></li>
+                <li class="nav-item"><a class="nav-link" href="/mappings">Mappings</a></li>
                 <li class="nav-item"><a class="nav-link" href="/audit">Audit Log</a></li>
+                <li class="nav-item"><a class="nav-link" href="/admin/api-status">API Status</a></li>
             </ul>
         </div>
     </div>
 </nav>
 
 <main class="container-fluid px-3 px-md-4 py-4">
+    {% set _msg = request.query_params.get('msg') %}
+    {% if _msg %}
+    <div class="alert alert-{{ request.query_params.get('msg_type', 'success') }} alert-dismissible fade show mb-3" role="alert">
+        {{ _msg }}
+        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+    </div>
+    {% endif %}
     {% block content %}{% endblock %}
 </main>
 

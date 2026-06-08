@@ -1,0 +1,388 @@
+{% extends "base.html" %}
+
+{% block title %}IIQ Test - Incident IQ API Testing{% endblock %}
+
+{% block content %}
+<div class="container mt-5">
+    <div class="row">
+        <div class="col-12">
+            <h1 class="mb-4">Incident IQ API Test</h1>
+            
+            {% if config.iiq_real_reads_enabled %}
+                <div class="alert alert-info" role="alert">
+                    <strong>Real IIQ Reads Enabled</strong> - ENABLE_REAL_IIQ_READS=true
+                </div>
+            {% else %}
+                <div class="alert alert-warning" role="alert">
+                    <strong>Mock Mode</strong> - ENABLE_REAL_IIQ_READS=false (using mock Incident IQ connector)
+                </div>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- Configuration Status -->
+    <div class="row mt-4">
+        <div class="col-12">
+            <h2>Configuration Status</h2>
+            <table class="table table-sm">
+                <tbody>
+                    <tr>
+                        <td><strong>Base URL Configured:</strong></td>
+                        <td>
+                            {% if config.base_url_configured %}
+                                <span class="badge bg-success">Yes</span>
+                            {% else %}
+                                <span class="badge bg-danger">No</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    <tr>
+                        <td><strong>API Token Configured:</strong></td>
+                        <td>
+                            {% if config.token_configured %}
+                                <span class="badge bg-success">Yes</span>
+                            {% else %}
+                                <span class="badge bg-danger">No</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    <tr>
+                        <td><strong>Auth Header:</strong></td>
+                        <td><code>{{ config.auth_header }}</code></td>
+                    </tr>
+                    <tr>
+                        <td><strong>Auth Scheme:</strong></td>
+                        <td><code>{{ config.auth_scheme }}</code></td>
+                    </tr>
+                    <tr>
+                        <td><strong>Asset Search Path:</strong></td>
+                        <td><code>{{ config.asset_search_path }}</code></td>
+                    </tr>
+                    <tr>
+                        <td><strong>Asset Search Method:</strong></td>
+                        <td><code>{{ config.asset_search_method }}</code></td>
+                    </tr>
+                    <tr>
+                        <td><strong>Asset Tag Facet:</strong></td>
+                        <td><code>{{ config.asset_tag_facet }}</code></td>
+                    </tr>
+                    <tr>
+                        <td><strong>Serial Facet:</strong></td>
+                        <td><code>{{ config.serial_facet }}</code></td>
+                    </tr>
+                    <tr>
+                        <td><strong>Room Filter Mode:</strong></td>
+                        <td><code>{{ config.room_filter_mode }}</code></td>
+                    </tr>
+                    <tr>
+                        <td><strong>Full Asset Page Size:</strong></td>
+                        <td><code>{{ config.full_asset_page_size }}</code></td>
+                    </tr>
+                    <tr>
+                        <td><strong>Assets by Location Path:</strong></td>
+                        <td><code>{{ config.assets_by_location_path }}</code></td>
+                    </tr>
+                    <tr>
+                        <td><strong>Location Query Parameter:</strong></td>
+                        <td><code>{{ config.location_query_param }}</code></td>
+                    </tr>
+                    <tr>
+                        <td><strong>Request Timeout (seconds):</strong></td>
+                        <td>{{ config.request_timeout_seconds }}</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- Debug Information -->
+    {% if config.debug %}
+    <div class="row mt-4">
+        <div class="col-12">
+            <h2>Debug Information</h2>
+            <table class="table table-sm">
+                <tbody>
+                    <tr>
+                        <td><strong>.env file path:</strong></td>
+                        <td><code class="text-break">{{ config.debug.env_file_path }}</code></td>
+                    </tr>
+                    <tr>
+                        <td><strong>.env file exists:</strong></td>
+                        <td>
+                            {% if config.debug.env_file_exists %}
+                                <span class="badge bg-success">Yes</span>
+                            {% else %}
+                                <span class="badge bg-danger">No</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    <tr>
+                        <td><strong>ENABLE_REAL_IIQ_READS:</strong></td>
+                        <td><code>{{ "true" if config.debug.enable_real_iiq_reads else "false" }}</code></td>
+                    </tr>
+                    <tr>
+                        <td><strong>IIQ_BASE_URL configured:</strong></td>
+                        <td>
+                            {% if config.debug.iiq_base_url_configured %}
+                                <span class="badge bg-success">Yes</span>
+                            {% else %}
+                                <span class="badge bg-danger">No</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    <tr>
+                        <td><strong>IIQ_API_TOKEN configured:</strong></td>
+                        <td>
+                            {% if config.debug.iiq_api_token_configured %}
+                                <span class="badge bg-success">Yes</span>
+                            {% else %}
+                                <span class="badge bg-danger">No</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    <tr>
+                        <td><strong>IIQ token source:</strong></td>
+                        <td><code>{{ config.debug.iiq_api_token_source or "-" }}</code></td>
+                    </tr>
+                    <tr>
+                        <td><strong>IIQ confirmed search facets:</strong></td>
+                        <td><code>{{ config.debug.iiq_asset_tag_facet }}</code> / <code>{{ config.debug.iiq_serial_facet }}</code></td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+    {% endif %}
+
+    <!-- Test Connection -->
+    <div class="row mt-5">
+        <div class="col-md-6">
+            <h3>Test Connection</h3>
+            <p class="text-muted">Attempt a safe read-only request to verify API connectivity.</p>
+            
+            <form method="post" action="/admin/iiq-test/test-connection">
+                <button type="submit" class="btn btn-primary">Test Connection</button>
+            </form>
+
+            {% if test_result %}
+                <div class="mt-3">
+                    {% if test_result.success %}
+                        <div class="alert alert-success" role="alert">
+                            <strong>Connection Successful</strong>
+                            <p class="mb-0">Status Code: <code>{{ test_result.status_code }}</code></p>
+                            {% if test_result.total_rows is not none %}
+                                <p class="mb-0">Reported Total Assets: <code>{{ test_result.total_rows }}</code></p>
+                            {% endif %}
+                        </div>
+                    {% else %}
+                        <div class="alert alert-danger" role="alert">
+                            <strong>Connection Failed</strong>
+                            <p class="mb-0">{{ test_result.message }}</p>
+                            {% if test_result.status_code %}
+                                <p class="mb-0">Status Code: <code>{{ test_result.status_code }}</code></p>
+                            {% if test_result.total_rows is not none %}
+                                <p class="mb-0">Reported Total Assets: <code>{{ test_result.total_rows }}</code></p>
+                            {% endif %}
+                            {% endif %}
+                        </div>
+                    {% endif %}
+                </div>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- Search Asset -->
+    <div class="row mt-5">
+        <div class="col-md-6">
+            <h3>Search Asset</h3>
+            <p class="text-muted">Search for an asset by tag or serial number.</p>
+            
+            <form method="post" action="/admin/iiq-test/search-asset">
+                <div class="mb-3">
+                    <label for="asset_tag" class="form-label">Asset Tag</label>
+                    <input type="text" class="form-control" id="asset_tag" name="asset_tag" placeholder="e.g., CB-12345">
+                </div>
+                <div class="mb-3">
+                    <label for="serial_number" class="form-label">Serial Number</label>
+                    <input type="text" class="form-control" id="serial_number" name="serial_number" placeholder="e.g., ABC123XYZ">
+                </div>
+                <button type="submit" class="btn btn-primary">Search</button>
+            </form>
+
+            {% if search_result %}
+                <div class="mt-3">
+                    {% if search_result.asset.found %}
+                        <div class="alert alert-success" role="alert">
+                            <strong>Asset Found</strong>
+                            <table class="table table-sm mt-2">
+                                <tbody>
+                                    {% if search_result.asset.asset_id %}
+                                        <tr>
+                                            <td><strong>Asset ID:</strong></td>
+                                            <td>{{ search_result.asset.asset_id }}</td>
+                                        </tr>
+                                    {% endif %}
+                                    {% if search_result.asset.asset_tag %}
+                                        <tr>
+                                            <td><strong>Asset Tag:</strong></td>
+                                            <td>{{ search_result.asset.asset_tag }}</td>
+                                        </tr>
+                                    {% endif %}
+                                    {% if search_result.asset.serial_number %}
+                                        <tr>
+                                            <td><strong>Serial Number:</strong></td>
+                                            <td>{{ search_result.asset.serial_number }}</td>
+                                        </tr>
+                                    {% endif %}
+                                    {% if search_result.asset.device_type %}
+                                        <tr>
+                                            <td><strong>Device Type:</strong></td>
+                                            <td>{{ search_result.asset.device_type }}</td>
+                                        </tr>
+                                    {% endif %}
+                                    {% if search_result.asset.location %}
+                                        <tr>
+                                            <td><strong>Location:</strong></td>
+                                            <td>{{ search_result.asset.location }}</td>
+                                        </tr>
+                                    {% endif %}
+                                    {% if search_result.asset.status %}
+                                        <tr>
+                                            <td><strong>Status:</strong></td>
+                                            <td>{{ search_result.asset.status }}</td>
+                                        </tr>
+                                    {% endif %}
+                                    {% if search_result.asset.assigned_user %}
+                                        <tr>
+                                            <td><strong>Assigned User:</strong></td>
+                                            <td>{{ search_result.asset.assigned_user }}</td>
+                                        </tr>
+                                    {% endif %}
+                                    {% if search_result.asset.assigned_user_email %}
+                                        <tr>
+                                            <td><strong>Assigned User Email:</strong></td>
+                                            <td>{{ search_result.asset.assigned_user_email }}</td>
+                                        </tr>
+                                    {% endif %}
+                                </tbody>
+                            </table>
+                        </div>
+                    {% else %}
+                        <div class="alert alert-warning" role="alert">
+                            <strong>Asset Not Found</strong>
+                            {% if search_result.asset.error %}
+                                <p class="mb-0">{{ search_result.asset.error }}</p>
+                            {% endif %}
+                        </div>
+                    {% endif %}
+                </div>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- List by Location / Room -->
+    <div class="row mt-5">
+        <div class="col-md-10">
+            <h3>List Assets by Location / Room</h3>
+            <p class="text-muted">
+                IIQ does not currently filter reliably by room server-side, so real mode pulls assets with pagination and filters locally.
+                You may enter a building LocationId, a room LocationRoomId, or readable names.
+            </p>
+
+            <form method="post" action="/admin/iiq-test/list-by-location">
+                <div class="row">
+                    <div class="col-md-6 mb-3">
+                        <label for="location_id" class="form-label">Location ID / Building GUID</label>
+                        <input type="text" class="form-control" id="location_id" name="location_id" placeholder="e.g., e0c075df-78a1-ed11-bf7a-cc60c8e16f81">
+                    </div>
+                    <div class="col-md-6 mb-3">
+                        <label for="room_id" class="form-label">Room ID / LocationRoomId GUID</label>
+                        <input type="text" class="form-control" id="room_id" name="room_id" placeholder="e.g., 7bbc0acd-ef84-4060-93db-cb1ff51446fc">
+                    </div>
+                </div>
+                <div class="row">
+                    <div class="col-md-6 mb-3">
+                        <label for="location_name" class="form-label">Location Name</label>
+                        <input type="text" class="form-control" id="location_name" name="location_name" placeholder="e.g., Sullivan Elementary School">
+                    </div>
+                    <div class="col-md-6 mb-3">
+                        <label for="room_name" class="form-label">Room Name</label>
+                        <input type="text" class="form-control" id="room_name" name="room_name" placeholder="e.g., Room 49">
+                    </div>
+                </div>
+                <button type="submit" class="btn btn-primary">List Assets by Local Filter</button>
+            </form>
+
+            {% if list_result %}
+                <div class="mt-3">
+                    {% if list_result.assets %}
+                        <div class="alert alert-success" role="alert">
+                            <strong>{{ list_result.assets|length }} Asset(s) Matched Locally</strong>
+                            <p class="mb-0">
+                                Location ID: <code>{{ list_result.location_id or "-" }}</code> |
+                                Room ID: <code>{{ list_result.room_id or "-" }}</code> |
+                                Location Name: <code>{{ list_result.location_name or "-" }}</code> |
+                                Room Name: <code>{{ list_result.room_name or "-" }}</code>
+                            </p>
+                        </div>
+                        <div class="table-responsive">
+                            <table class="table table-sm table-striped">
+                                <thead>
+                                    <tr>
+                                        <th>Asset ID</th>
+                                        <th>Tag</th>
+                                        <th>Serial Number</th>
+                                        <th>Device Type</th>
+                                        <th>Location</th>
+                                        <th>Room</th>
+                                        <th>Status</th>
+                                        <th>Assigned User / Recent User</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {% for asset in list_result.assets %}
+                                        <tr>
+                                            <td>{{ asset.asset_id or "-" }}</td>
+                                            <td>{{ asset.asset_tag or "-" }}</td>
+                                            <td>{{ asset.serial_number or "-" }}</td>
+                                            <td>{{ asset.device_type or "-" }}</td>
+                                            <td>{{ asset.location_name or asset.location or "-" }}</td>
+                                            <td>{{ asset.room or "-" }}</td>
+                                            <td>{{ asset.status or "-" }}</td>
+                                            <td>{{ asset.assigned_user or asset.google_recent_user_email or "-" }}</td>
+                                        </tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    {% else %}
+                        <div class="alert alert-warning" role="alert">
+                            <strong>No Assets Matched</strong>
+                            <p class="mb-0">
+                                Location ID: <code>{{ list_result.location_id or "-" }}</code> |
+                                Room ID: <code>{{ list_result.room_id or "-" }}</code> |
+                                Location Name: <code>{{ list_result.location_name or "-" }}</code> |
+                                Room Name: <code>{{ list_result.room_name or "-" }}</code>
+                            </p>
+                        </div>
+                    {% endif %}
+                </div>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- Notes -->
+    <div class="row mt-5">
+        <div class="col-12">
+            <h3>Notes</h3>
+            <ul>
+                <li>All test operations are read-only and safe to run.</li>
+                <li>No data is created, modified, or deleted.</li>
+                <li>Configuration values come from environment variables.</li>
+                <li>Check <code>.env</code> file and restart app if you make configuration changes.</li>
+                <li>Live write operations (create/update) are intentionally disabled.</li>
+            </ul>
+        </div>
+    </div>
+</div>
+{% endblock %}

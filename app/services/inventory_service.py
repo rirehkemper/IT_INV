@@ -7,10 +7,10 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.connectors.google_admin import MockGoogleAdminConnector
-from app.connectors.incident_iq import MockIncidentIQConnector
+from app.connectors.interfaces import IncidentIQConnector
 from app.models import AuditLog, ExpectedInventoryItem, InventoryItem, InventorySession, LocationMapping
 from app.schemas import InventoryItemCreate, InventorySessionCreate
+from app.services.connector_factory import get_google_connector, get_incident_iq_connector
 from app.services.recommendation_service import compare_scanned_to_expected, build_recommendation
 
 settings = get_settings()
@@ -130,10 +130,19 @@ def find_location_mapping(
     else:
         query = query.filter(LocationMapping.mapping_type.in_(["Holding Pattern OU", "Storage OU", "Repair OU"]))
 
+    all_candidates = query.order_by(LocationMapping.room_label.asc()).all()
     candidates = [
-        row for row in query.order_by(LocationMapping.room_label.asc()).all()
+        row for row in all_candidates
         if normalize_text(row.campus) == campus_norm
     ]
+
+    # Allow friendly campus names to match official building names.
+    # Example: "Sullivan" should match "Sullivan Elementary School" and vice versa.
+    if not candidates and campus_norm:
+        candidates = [
+            row for row in all_candidates
+            if campus_norm in normalize_text(row.campus) or normalize_text(row.campus) in campus_norm
+        ]
 
     if session_type in {"Classroom", "Cart"} and room:
         room_candidates = generate_room_candidates(room)
@@ -253,6 +262,7 @@ def preload_expected_inventory(db: Session, session_id: int) -> dict:
 
     google_count = 0
     iiq_count = 0
+    iiq_error = None
 
     local_row = ExpectedInventoryItem(
         session_id=session.id,
@@ -264,56 +274,98 @@ def preload_expected_inventory(db: Session, session_id: int) -> dict:
         external_id=str(session.location_mapping_id) if session.location_mapping_id else None,
         location=session.expected_location_label,
         assigned_user=None,
+        assigned_user_email=None,
+        assigned_user_id=None,
+        assignment_source="None",
         status="Mapped" if session.location_mapping_id else "Unmapped",
         org_unit_path=session.google_ou_path_api,
         raw_summary=f"Session mapped to {session.expected_location_label or 'Unmapped'}",
     )
     db.add(local_row)
 
-    google_connector = MockGoogleAdminConnector()
+    google_connector = get_google_connector()
     if session.google_ou_path_api:
-        google_devices = google_connector.list_chromeos_devices_by_ou(session.google_ou_path_api)
-        for device in google_devices:
-            row = ExpectedInventoryItem(
-                session_id=session.id,
+        try:
+            google_devices = google_connector.list_chromeos_devices_by_ou(session.google_ou_path_api)
+            for device in google_devices:
+                row = ExpectedInventoryItem(
+                    session_id=session.id,
+                    source_system="Google Admin",
+                    device_type="Chromebook",
+                    device_role=None,
+                    asset_tag=device.get("annotated_asset_id"),
+                    serial_number=device.get("serial_number"),
+                    external_id=device.get("device_id"),
+                    location=device.get("annotated_location"),
+                    assigned_user=device.get("annotated_user"),
+                    assigned_user_email=device.get("annotated_user") if device.get("annotated_user") and "@" in device.get("annotated_user") else None,
+                    assigned_user_id=None,
+                    assignment_source="Google Admin",
+                    status=device.get("status"),
+                    org_unit_path=device.get("org_unit_path"),
+                    raw_summary=str(device),
+                )
+                db.add(row)
+                google_count += 1
+        except Exception as exc:
+            import logging
+            logger = logging.getLogger(__name__)
+            logger.warning(f"Error loading Google devices for session {session_id}: {str(exc)}")
+            _create_audit_log(
+                db=db,
+                actor=settings.default_actor,
+                action="expected_inventory_preload",
+                session=session,
                 source_system="Google Admin",
-                device_type="Chromebook",
-                device_role=None,
-                asset_tag=device.get("annotated_asset_id"),
-                serial_number=device.get("serial_number"),
-                external_id=device.get("device_id"),
-                location=device.get("annotated_location"),
-                assigned_user=device.get("annotated_user"),
-                status=device.get("status"),
-                org_unit_path=device.get("org_unit_path"),
-                raw_summary=str(device),
+                result="error",
+                details=f"Failed to load Google devices: {str(exc)}",
             )
-            db.add(row)
-            google_count += 1
 
-    incident_connector = MockIncidentIQConnector()
+    incident_connector = get_incident_iq_connector()
     if session.incident_iq_location_id:
-        iiq_assets = incident_connector.list_assets_by_location(session.incident_iq_location_id)
-        for asset in iiq_assets:
-            row = ExpectedInventoryItem(
-                session_id=session.id,
+        try:
+            iiq_assets = incident_connector.list_assets_by_location(session.incident_iq_location_id)
+            for asset in iiq_assets:
+                row = ExpectedInventoryItem(
+                    session_id=session.id,
+                    source_system="Incident IQ",
+                    device_type=asset.get("device_type"),
+                    device_role=None,
+                    asset_tag=asset.get("asset_tag"),
+                    serial_number=asset.get("serial_number"),
+                    external_id=asset.get("asset_id"),
+                    location=asset.get("location"),
+                    assigned_user=asset.get("assigned_user"),
+                    assigned_user_email=asset.get("assigned_user_email"),
+                    assigned_user_id=asset.get("assigned_user_id"),
+                    assignment_source="Incident IQ",
+                    status=asset.get("status"),
+                    org_unit_path=None,
+                    raw_summary=str(asset),
+                )
+                db.add(row)
+                iiq_count += 1
+        except Exception as exc:
+            import logging
+            logger = logging.getLogger(__name__)
+            iiq_error = f"Failed to load Incident IQ assets: {str(exc)}"
+            logger.warning(f"Error loading IIQ assets for session {session_id}: {str(exc)}")
+            _create_audit_log(
+                db=db,
+                actor=settings.default_actor,
+                action="expected_inventory_preload",
+                session=session,
                 source_system="Incident IQ",
-                device_type=asset.get("device_type"),
-                device_role=None,
-                asset_tag=asset.get("asset_tag"),
-                serial_number=asset.get("serial_number"),
-                external_id=asset.get("asset_id"),
-                location=asset.get("location"),
-                assigned_user=asset.get("assigned_user"),
-                status=asset.get("status"),
-                org_unit_path=None,
-                raw_summary=str(asset),
+                result="error",
+                details=iiq_error,
             )
-            db.add(row)
-            iiq_count += 1
 
     db.commit()
     total = google_count + iiq_count
+    result_details = f"Loaded {total} expected records: {google_count} from Google Admin, {iiq_count} from Incident IQ."
+    if iiq_error:
+        result_details += f" Warning: {iiq_error}"
+    
     _create_audit_log(
         db=db,
         actor=settings.default_actor,
@@ -321,9 +373,14 @@ def preload_expected_inventory(db: Session, session_id: int) -> dict:
         session=session,
         source_system="System",
         result="success",
-        details=f"Loaded {total} expected records: {google_count} from Google Admin, {iiq_count} from Incident IQ.",
+        details=result_details,
     )
-    return {"total": total, "google_count": google_count, "iiq_count": iiq_count}
+    return {
+        "total": total,
+        "google_count": google_count,
+        "iiq_count": iiq_count,
+        "iiq_error": iiq_error,
+    }
 
 
 def refresh_expected_inventory(db: Session, session_id: int) -> dict:
@@ -364,6 +421,31 @@ def _recommended_action_for_match_status(match_status: str) -> str:
     return actions.get(match_status, "Manual review required")
 
 
+def _assignment_match_status(google_user: str | None, iiq_user: str | None) -> str:
+    google_norm = normalize_text(google_user)
+    iiq_norm = normalize_text(iiq_user)
+    if not google_norm and not iiq_norm:
+        return "Not Assigned / Unknown"
+    if google_norm and iiq_norm and google_norm == iiq_norm:
+        return "Match"
+    if iiq_norm and not google_norm:
+        return "IIQ Assignment Only"
+    if google_norm and not iiq_norm:
+        return "Google Assignment Only"
+    return "Assignment Mismatch"
+
+
+def _recommended_action_for_assignment_status(assignment_match_status: str) -> str:
+    actions = {
+        "Not Assigned / Unknown": "No action needed",
+        "Match": "No action needed",
+        "IIQ Assignment Only": "Update Google annotated user after confirmation",
+        "Google Assignment Only": "Update IIQ assigned user after confirmation",
+        "Assignment Mismatch": "Review assignment mismatch",
+    }
+    return actions.get(assignment_match_status, "Review assignment mismatch")
+
+
 def build_expected_inventory_views(db: Session, session_id: int) -> dict:
     session = get_session(db, session_id)
     if not session:
@@ -399,9 +481,12 @@ def build_expected_inventory_views(db: Session, session_id: int) -> dict:
 
     scanned_by_key: dict[str, list[InventoryItem]] = defaultdict(list)
     for item in scanned_rows:
-        key = _physical_group_key(item.asset_tag, item.serial_number)
-        if key:
-            scanned_by_key[key].append(item)
+        serial_key = _physical_group_key(None, item.serial_number)
+        asset_key = _physical_group_key(item.asset_tag, None)
+        if serial_key:
+            scanned_by_key[serial_key].append(item)
+        if asset_key:
+            scanned_by_key[asset_key].append(item)
 
     expected_states: dict[int, str] = {}
     physical_devices: list[dict] = []
@@ -452,9 +537,22 @@ def build_expected_inventory_views(db: Session, session_id: int) -> dict:
                 physical_status = "Review - Missing from Google expected OU"
         else:
             if iiq_row:
-                physical_status = "Good"
+                if _has_iq_location_mismatch(session, iiq_row):
+                    physical_status = "Review - IIQ Location Mismatch"
+                    notes = "Incident IQ location differs from session expected location."
+                else:
+                    physical_status = "Good"
 
-        is_scanned = len(scanned_by_key.get(key, [])) > 0
+        expected_keys: set[str] = set()
+        for row in records:
+            serial_key = _physical_group_key(None, row.serial_number)
+            asset_key = _physical_group_key(row.asset_tag, None)
+            if serial_key:
+                expected_keys.add(serial_key)
+            if asset_key:
+                expected_keys.add(asset_key)
+
+        is_scanned = any(scanned_by_key.get(expected_key) for expected_key in expected_keys)
         if is_scanned:
             scan_state = "Present - Matched"
         else:
@@ -475,6 +573,16 @@ def build_expected_inventory_views(db: Session, session_id: int) -> dict:
                 "sources_present": sources_present,
                 "google_ou_path": google_row.org_unit_path if google_row else None,
                 "incident_iq_location": iiq_row.location if iiq_row else None,
+                "google_annotated_user": google_row.assigned_user if google_row else None,
+                "iiq_assigned_user": iiq_row.assigned_user if iiq_row else None,
+                "assigned_user": (iiq_row.assigned_user if iiq_row and iiq_row.assigned_user else (google_row.assigned_user if google_row and google_row.assigned_user else None)),
+                "assigned_user_email": (iiq_row.assigned_user_email if iiq_row and iiq_row.assigned_user_email else (google_row.assigned_user_email if google_row and google_row.assigned_user_email else None)),
+                "assigned_user_id": (iiq_row.assigned_user_id if iiq_row and iiq_row.assigned_user_id else (google_row.assigned_user_id if google_row and google_row.assigned_user_id else None)),
+                "assignment_source": (
+                    "Incident IQ"
+                    if iiq_row and iiq_row.assigned_user
+                    else ("Google Admin" if google_row and google_row.assigned_user else "None")
+                ),
                 "physical_inventory_status": physical_status,
                 "scan_state": scan_state,
                 "notes": notes,
@@ -527,11 +635,16 @@ def build_expected_inventory_views(db: Session, session_id: int) -> dict:
                 "google_serial": google.serial_number,
                 "google_ou": google.org_unit_path,
                 "google_status": google.status,
+                "google_annotated_user": google.assigned_user,
                 "iiq_asset_tag": match.asset_tag if match else None,
                 "iiq_serial": match.serial_number if match else None,
                 "iiq_location": match.location if match else None,
                 "iiq_status": match.status if match else None,
+                "iiq_assigned_user": match.assigned_user if match else None,
+                "iiq_assigned_user_email": match.assigned_user_email if match else None,
+                "iiq_assigned_user_id": match.assigned_user_id if match else None,
                 "match_status": match_status,
+                "assignment_match_status": _assignment_match_status(google.assigned_user, match.assigned_user if match else None),
                 "recommended_action": _recommended_action_for_match_status(match_status),
             }
         )
@@ -546,14 +659,26 @@ def build_expected_inventory_views(db: Session, session_id: int) -> dict:
                 "google_serial": None,
                 "google_ou": None,
                 "google_status": None,
+                "google_annotated_user": None,
                 "iiq_asset_tag": iiq.asset_tag,
                 "iiq_serial": iiq.serial_number,
                 "iiq_location": iiq.location,
                 "iiq_status": iiq.status,
+                "iiq_assigned_user": iiq.assigned_user,
+                "iiq_assigned_user_email": iiq.assigned_user_email,
+                "iiq_assigned_user_id": iiq.assigned_user_id,
                 "match_status": match_status,
+                "assignment_match_status": _assignment_match_status(None, iiq.assigned_user),
                 "recommended_action": _recommended_action_for_match_status(match_status),
             }
         )
+
+    for row in chromebook_comparison:
+        assignment_recommendation = _recommended_action_for_assignment_status(row["assignment_match_status"])
+        if row["recommended_action"] == "No action needed" and assignment_recommendation != "No action needed":
+            row["recommended_action"] = assignment_recommendation
+        elif assignment_recommendation == "Review assignment mismatch":
+            row["recommended_action"] = assignment_recommendation
 
     chromebook_source_matches = sum(1 for row in chromebook_comparison if row["match_status"] == "Match")
     chromebook_source_mismatches = len(chromebook_comparison) - chromebook_source_matches
@@ -636,6 +761,10 @@ def scan_inventory_item(db: Session, session_id: int, payload: InventoryItemCrea
     matched_expected = expected_result.get("matched_expected")
     comparison_notes = expected_result.get("notes")
 
+    matched_expected_row = None
+    if matched_expected and matched_expected.get("id"):
+        matched_expected_row = db.query(ExpectedInventoryItem).filter(ExpectedInventoryItem.id == matched_expected["id"]).first()
+
     if duplicate:
         reconciliation_status = "Duplicate - Review"
         comparison_notes = "Duplicate scan detected by asset tag or serial number."
@@ -657,8 +786,8 @@ def scan_inventory_item(db: Session, session_id: int, payload: InventoryItemCrea
         if matched_physical and matched_physical["physical_inventory_status"].startswith(("Review", "Conflict")):
             comparison_notes = f"Present - Matched with review: {matched_physical['physical_inventory_status']}."
     elif not reconciliation_status:
-        google_connector = MockGoogleAdminConnector()
-        incident_connector = MockIncidentIQConnector()
+        google_connector = get_google_connector()
+        incident_connector = get_incident_iq_connector()
 
         should_lookup_google = scanned["device_type"].lower() in {"chromebook", "unknown"}
         if should_lookup_google:
@@ -719,7 +848,9 @@ def scan_inventory_item(db: Session, session_id: int, payload: InventoryItemCrea
         campus=session.campus,
         room=session.room,
         cart=session.cart,
-        assigned_user=session.assigned_user,
+        assigned_user=(matched_expected_row.assigned_user if matched_expected_row else None) or (incident_result.get("assigned_user") if incident_result else None) or (google_result.get("annotated_user") if google_result else None) or session.assigned_user,
+        assigned_user_email=(matched_expected_row.assigned_user_email if matched_expected_row else None) or (incident_result.get("assigned_user_email") if incident_result else None),
+        assigned_user_id=(matched_expected_row.assigned_user_id if matched_expected_row else None) or (incident_result.get("assigned_user_id") if incident_result else None),
         status="Scanned",
         notes=scanned["notes"],
         reconciliation_status=reconciliation_status or "Unknown - Review",
@@ -816,6 +947,10 @@ def export_session_csv(db: Session, session_id: int) -> str:
         return ""
 
     rows = db.query(InventoryItem).filter(InventoryItem.session_id == session_id).order_by(InventoryItem.id.asc()).all()
+    expected_by_id = {
+        row.id: row
+        for row in db.query(ExpectedInventoryItem).filter(ExpectedInventoryItem.session_id == session_id).all()
+    }
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow([
@@ -835,10 +970,15 @@ def export_session_csv(db: Session, session_id: int) -> str:
         "reconciliation_status",
         "matched_source_system",
         "comparison_notes",
+        "assigned_user",
+        "assigned_user_email",
+        "assigned_user_id",
+        "assignment_source",
         "notes",
         "created_at",
     ])
     for row in rows:
+        matched_expected = expected_by_id.get(row.matched_expected_item_id) if row.matched_expected_item_id else None
         writer.writerow([
             row.session_id,
             session.campus,
@@ -856,6 +996,10 @@ def export_session_csv(db: Session, session_id: int) -> str:
             row.reconciliation_status,
             row.matched_source_system,
             row.comparison_notes,
+            row.assigned_user,
+            row.assigned_user_email,
+            row.assigned_user_id,
+            matched_expected.assignment_source if matched_expected else None,
             row.notes,
             row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
         ])
@@ -886,6 +1030,9 @@ def export_expected_csv(db: Session, session_id: int) -> str:
         "location",
         "org_unit_path",
         "assigned_user",
+        "assigned_user_email",
+        "assigned_user_id",
+        "assignment_source",
         "status",
         "created_at",
     ])
@@ -900,6 +1047,9 @@ def export_expected_csv(db: Session, session_id: int) -> str:
             row.location,
             row.org_unit_path,
             row.assigned_user,
+            row.assigned_user_email,
+            row.assigned_user_id,
+            row.assignment_source,
             row.status,
             row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
         ])
@@ -923,6 +1073,12 @@ def export_reconciliation_csv(db: Session, session_id: int) -> str:
         .all()
     )
     scanned_rows = db.query(InventoryItem).filter(InventoryItem.session_id == session_id).all()
+    views = build_expected_inventory_views(db, session_id)
+    comparison_by_key: dict[str, dict] = {}
+    for row in views["chromebook_comparison"]:
+        key = _physical_group_key(row.get("google_asset_tag") or row.get("iiq_asset_tag"), row.get("google_serial") or row.get("iiq_serial"))
+        if key:
+            comparison_by_key[key] = row
     scanned_by_expected: dict[int, InventoryItem] = {
         item.matched_expected_item_id: item for item in scanned_rows if item.matched_expected_item_id
     }
@@ -940,10 +1096,19 @@ def export_reconciliation_csv(db: Session, session_id: int) -> str:
         "scanned_serial",
         "reconciliation_status",
         "comparison_notes",
+        "expected_assigned_user",
+        "expected_assigned_user_email",
+        "expected_assigned_user_id",
+        "expected_assignment_source",
+        "scanned_assigned_user",
+        "scanned_assigned_user_email",
+        "scanned_assigned_user_id",
+        "assignment_match_status",
     ])
     for exp in expected_rows:
         scan = scanned_by_expected.get(exp.id)
         scan_state = summary["expected_states"].get(exp.id, "Not Scanned")
+        comparison_row = comparison_by_key.get(_physical_group_key(exp.asset_tag, exp.serial_number))
         writer.writerow([
             session_id,
             exp.source_system,
@@ -955,6 +1120,14 @@ def export_reconciliation_csv(db: Session, session_id: int) -> str:
             scan.serial_number if scan else "",
             scan_state,
             scan.comparison_notes if scan else "",
+            exp.assigned_user,
+            exp.assigned_user_email,
+            exp.assigned_user_id,
+            exp.assignment_source,
+            scan.assigned_user if scan else "",
+            scan.assigned_user_email if scan else "",
+            scan.assigned_user_id if scan else "",
+            comparison_row.get("assignment_match_status") if comparison_row else "",
         ])
     # Add unexpected scans at the bottom
     for item in scanned_rows:
@@ -970,6 +1143,14 @@ def export_reconciliation_csv(db: Session, session_id: int) -> str:
                 item.serial_number,
                 item.reconciliation_status,
                 item.comparison_notes,
+                "",
+                "",
+                "",
+                "",
+                item.assigned_user,
+                item.assigned_user_email,
+                item.assigned_user_id,
+                "",
             ])
     return buffer.getvalue()
 
@@ -1097,7 +1278,7 @@ def _detect_duplicate_scan(db: Session, session_id: int, asset_tag: str | None, 
 
 
 def _search_incident_iq_with_fallback(
-    connector: MockIncidentIQConnector,
+    connector: IncidentIQConnector,
     asset_tag: str | None,
     serial_number: str | None,
     is_chromebook: bool,

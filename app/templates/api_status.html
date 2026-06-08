@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h3 class="mb-0">API Integration Status</h3>
+    <a href="/" class="btn btn-outline-secondary btn-sm">Back to Dashboard</a>
+</div>
+
+{% if status.live_updates_warning %}
+<div class="alert alert-warning" role="alert">
+    Live update flags are enabled. This environment is not intended for production writes.
+</div>
+{% else %}
+<div class="alert alert-info" role="alert">
+    Live updates are disabled. Actions remain safe and mock-only.
+</div>
+{% endif %}
+
+<div class="card mb-3">
+    <div class="card-header bg-white">
+        <h5 class="mb-0">Google Admin</h5>
+    </div>
+    <div class="card-body p-0">
+        <table class="table table-sm mb-0">
+            <tbody>
+                <tr>
+                    <th class="w-50">Real reads enabled</th>
+                    <td>{{ "Yes" if status.google_real_reads_enabled else "No" }}</td>
+                </tr>
+                <tr>
+                    <th>Live updates enabled</th>
+                    <td>{{ "Yes" if status.google_live_updates_enabled else "No" }}</td>
+                </tr>
+                <tr>
+                    <th>Config present</th>
+                    <td>{{ "Yes" if status.google_config_present else "No" }}</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header bg-white">
+        <h5 class="mb-0">Incident IQ</h5>
+    </div>
+    <div class="card-body p-0">
+        <table class="table table-sm mb-0">
+            <tbody>
+                <tr>
+                    <th class="w-50">Real reads enabled</th>
+                    <td>{{ "Yes" if status.iiq_real_reads_enabled else "No" }}</td>
+                </tr>
+                <tr>
+                    <th>Live updates enabled</th>
+                    <td>{{ "Yes" if status.iiq_live_updates_enabled else "No" }}</td>
+                </tr>
+                <tr>
+                    <th>Config present</th>
+                    <td>{{ "Yes" if status.iiq_config_present else "No" }}</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+{% if status.debug %}
+<div class="card mt-3">
+    <div class="card-header bg-white">
+        <h5 class="mb-0">Debug Information</h5>
+    </div>
+    <div class="card-body p-0">
+        <table class="table table-sm mb-0">
+            <tbody>
+                <tr>
+                    <th class="w-50">.env file path</th>
+                    <td><code class="text-break">{{ status.debug.env_file_path }}</code></td>
+                </tr>
+                <tr>
+                    <th>.env file exists</th>
+                    <td>{{ "Yes" if status.debug.env_file_exists else "No" }}</td>
+                </tr>
+                <tr>
+                    <th>ENABLE_REAL_IIQ_READS</th>
+                    <td>{{ "true" if status.debug.enable_real_iiq_reads else "false" }}</td>
+                </tr>
+                <tr>
+                    <th>IIQ_BASE_URL configured</th>
+                    <td>{{ "Yes" if status.debug.iiq_base_url_configured else "No" }}</td>
+                </tr>
+                <tr>
+                    <th>IIQ_API_TOKEN configured</th>
+                    <td>{{ "Yes" if status.debug.iiq_api_token_configured else "No" }}</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+{% endblock %}

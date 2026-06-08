@@ -7,6 +7,16 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.schemas import InventorySessionCreate
+from app.services.action_service import (
+    build_actions_for_chromebook_comparison,
+    build_actions_for_physical_device,
+    export_google_staged_csv,
+    export_iiq_bulk_update_csv,
+    export_pending_actions_csv,
+    export_session_audit_json,
+    list_pending_actions,
+    submit_room_inventory,
+)
 from app.services.inventory_service import (
     SESSION_TYPES,
     assign_mapping_to_session,
@@ -142,10 +152,23 @@ def session_detail_page(session_id: int, request: Request, db: Session = Depends
 
     summary = reconcile_session(db, session.id)
     expected_views = build_expected_inventory_views(db, session.id)
+    physical_devices = []
+    for item in expected_views["physical_devices"]:
+        row = dict(item)
+        row["available_actions"] = build_actions_for_physical_device(db, session.id, row)
+        physical_devices.append(row)
+
+    chromebook_comparison = []
+    for item in expected_views["chromebook_comparison"]:
+        row = dict(item)
+        row["available_actions"] = build_actions_for_chromebook_comparison(session.id, row)
+        chromebook_comparison.append(row)
+
     expected_items = [
         item for item in expected_views["raw_records"] if item.serial_number or item.asset_tag
     ]
     has_duplicates = any(item.reconciliation_status == "Duplicate - Review" for item in session.items)
+    pending_actions = list_pending_actions(db, session.id)
 
     return templates.TemplateResponse(
         "session_detail.html",
@@ -156,8 +179,9 @@ def session_detail_page(session_id: int, request: Request, db: Session = Depends
             "summary": summary,
             "device_types": device_types,
             "has_duplicates": has_duplicates,
-            "physical_devices": expected_views["physical_devices"],
-            "chromebook_comparison": expected_views["chromebook_comparison"],
+            "physical_devices": physical_devices,
+            "chromebook_comparison": chromebook_comparison,
+            "pending_actions": pending_actions,
             "raw_records": expected_views["raw_records"],
         },
     )
@@ -177,6 +201,18 @@ def refresh_session_expected(session_id: int, db: Session = Depends(get_db)):
 def reconcile_session_action(session_id: int, db: Session = Depends(get_db)):
     run_reconcile_session(db, session_id)
     return _redirect(f"/sessions/{session_id}", "Session reconciled. Status set to Reconciled.")
+
+
+@router.post("/{session_id}/submit", response_class=HTMLResponse)
+def submit_session_action(session_id: int, db: Session = Depends(get_db)):
+    result = submit_room_inventory(db, session_id)
+    if not result.get("success"):
+        return _redirect(f"/sessions/{session_id}", result.get("message") or "Room submission failed.", "danger")
+    return _redirect(
+        f"/sessions/{session_id}",
+        f"Room submitted. Generated {result.get('actions_created', 0)} pending action(s) for review/export.",
+        "success",
+    )
 
 
 @router.get("/{session_id}/export")
@@ -207,6 +243,34 @@ def export_reconciliation_action(session_id: int, db: Session = Depends(get_db))
     return Response(content=csv_content, media_type="text/csv", headers=headers)
 
 
+@router.get("/{session_id}/export/iiq-bulk")
+def export_iiq_bulk_action(session_id: int, db: Session = Depends(get_db)):
+    csv_content = export_iiq_bulk_update_csv(db, session_id)
+    headers = {"Content-Disposition": f'attachment; filename="session_{session_id}_iiq_bulk_asset_updates.csv"'}
+    return Response(content=csv_content, media_type="text/csv", headers=headers)
+
+
+@router.get("/{session_id}/export/google-staged")
+def export_google_staged_action(session_id: int, db: Session = Depends(get_db)):
+    csv_content = export_google_staged_csv(db, session_id)
+    headers = {"Content-Disposition": f'attachment; filename="session_{session_id}_google_ou_staged_changes.csv"'}
+    return Response(content=csv_content, media_type="text/csv", headers=headers)
+
+
+@router.get("/{session_id}/export/pending-actions")
+def export_pending_actions_action(session_id: int, db: Session = Depends(get_db)):
+    csv_content = export_pending_actions_csv(db, session_id)
+    headers = {"Content-Disposition": f'attachment; filename="session_{session_id}_pending_actions.csv"'}
+    return Response(content=csv_content, media_type="text/csv", headers=headers)
+
+
+@router.get("/{session_id}/export/audit-json")
+def export_audit_json_action(session_id: int, db: Session = Depends(get_db)):
+    json_content = export_session_audit_json(db, session_id)
+    headers = {"Content-Disposition": f'attachment; filename="session_{session_id}_audit_package.json"'}
+    return Response(content=json_content, media_type="application/json", headers=headers)
+
+
 @router.post("/{session_id}/complete", response_class=HTMLResponse)
 def complete_session_action(session_id: int, db: Session = Depends(get_db)):
     mark_session_complete(db, session_id)
@@ -226,6 +290,7 @@ def session_report_page(session_id: int, request: Request, db: Session = Depends
         raise HTTPException(status_code=404, detail="Session not found")
 
     summary = reconcile_session(db, session.id)
+    expected_views = build_expected_inventory_views(db, session.id)
     expected_items = [
         item for item in session.expected_items if item.serial_number or item.asset_tag
     ]
@@ -252,6 +317,8 @@ def session_report_page(session_id: int, request: Request, db: Session = Depends
             "request": request,
             "session": session,
             "summary": summary,
+            "physical_devices": expected_views["physical_devices"],
+            "chromebook_comparison": expected_views["chromebook_comparison"],
             "expected_items": expected_items,
             "missing_items": missing_items,
             "unexpected_items": unexpected_items,

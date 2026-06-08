@@ -66,6 +66,8 @@ class InventoryItemRead(BaseModel):
     room: str | None = None
     cart: str | None = None
     assigned_user: str | None = None
+    assigned_user_email: str | None = None
+    assigned_user_id: str | None = None
     status: str | None = None
     notes: str | None = None
     reconciliation_status: str

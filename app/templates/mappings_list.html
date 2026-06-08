@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+    <h3 class="mb-0">Location Mappings</h3>
+    <div class="d-flex gap-2">
+        <a href="/mappings/iiq-rooms" class="btn btn-outline-info">Sync IIQ Rooms</a>
+        <button class="btn btn-outline-secondary" type="button" data-bs-toggle="collapse" data-bs-target="#importCsvForm">Import CSV</button>
+        <a href="/mappings/new" class="btn btn-primary">Add Mapping</a>
+    </div>
+</div>
+
+<div class="collapse mb-3" id="importCsvForm">
+    <div class="card">
+        <div class="card-body">
+            <h6 class="mb-2">Import Mappings from CSV</h6>
+            <p class="text-muted small mb-2">The CSV must have headers: campus, school_prefix, room, room_label, cart, cart_label, mapping_type, google_ou_path_display, google_ou_path_api, incident_iq_location_id, incident_iq_location_name, expected_location_label, is_active, notes. New records are appended (existing records are not deleted).</p>
+            <form method="post" action="/mappings/import-csv" enctype="multipart/form-data" class="d-flex align-items-center gap-2">
+                <input type="file" name="csv_file" accept=".csv" class="form-control form-control-sm" style="max-width:300px;" required>
+                <button class="btn btn-sm btn-primary" type="submit">Upload & Import</button>
+            </form>
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="table-responsive">
+        <table class="table table-striped table-hover table-sm mb-0 align-middle">
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Campus</th>
+                    <th>Type</th>
+                    <th>Room</th>
+                    <th>Cart</th>
+                    <th>Google OU</th>
+                    <th>IIQ Location</th>
+                    <th>Expected Label</th>
+                    <th>Active</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for mapping in mappings %}
+                <tr>
+                    <td>{{ mapping.id }}</td>
+                    <td>{{ mapping.campus }}</td>
+                    <td>
+                        {% if mapping.mapping_type == 'Room OU' %}
+                            <span class="badge text-bg-primary">Room OU</span>
+                        {% elif mapping.mapping_type == 'Cart OU' %}
+                            <span class="badge text-bg-info">Cart OU</span>
+                        {% elif mapping.mapping_type == 'Storage OU' %}
+                            <span class="badge text-bg-secondary">Storage OU</span>
+                        {% elif mapping.mapping_type == 'Repair OU' %}
+                            <span class="badge text-bg-warning">Repair OU</span>
+                        {% elif mapping.mapping_type == 'Holding Pattern OU' %}
+                            <span class="badge text-bg-dark">Holding Pattern OU</span>
+                        {% else %}
+                            <span class="badge text-bg-secondary">{{ mapping.mapping_type }}</span>
+                        {% endif %}
+                    </td>
+                    <td>{{ mapping.room_label or mapping.room or '-' }}</td>
+                    <td>{{ mapping.cart_label or mapping.cart or '-' }}</td>
+                    <td class="small text-break" style="max-width: 280px;">{{ mapping.google_ou_path_display or '-' }}</td>
+                    <td>{{ mapping.incident_iq_location_name or '-' }}</td>
+                    <td>{{ mapping.expected_location_label or '-' }}</td>
+                    <td>
+                        {% if mapping.is_active %}
+                            <span class="badge text-bg-success">Active</span>
+                        {% else %}
+                            <span class="badge text-bg-secondary">Inactive</span>
+                        {% endif %}
+                    </td>
+                    <td>
+                        <div class="d-flex gap-2">
+                            <a href="/mappings/{{ mapping.id }}" class="btn btn-sm btn-outline-secondary">View</a>
+                            <a href="/mappings/{{ mapping.id }}/edit" class="btn btn-sm btn-outline-primary">Edit</a>
+                            <form method="post" action="/mappings/{{ mapping.id }}/toggle-active" class="d-inline">
+                                {% if mapping.is_active %}
+                                    <button class="btn btn-sm btn-outline-warning" type="submit">Deactivate</button>
+                                {% else %}
+                                    <button class="btn btn-sm btn-outline-success" type="submit">Activate</button>
+                                {% endif %}
+                            </form>
+                        </div>
+                    </td>
+                </tr>
+            {% else %}
+                <tr><td colspan="10" class="text-center py-4 text-muted">No mappings available.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}
