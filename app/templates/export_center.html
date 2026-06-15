@@ -1,0 +1,183 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-start mb-3 gap-3">
+    <div>
+        <h3 class="mb-1">Export Center</h3>
+        <div class="text-muted">CSV-first workflow: verify rooms, collect exceptions, export CSVs, then manually update Google Admin / Incident IQ.</div>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+        <a href="/exports/audit-package.zip" class="btn btn-success">Download Full CSV ZIP</a>
+        <a href="/dashboard" class="btn btn-outline-secondary">Dashboard</a>
+    </div>
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-6 col-xl-2">
+        <div class="card summary-card h-100"><div class="card-body">
+            <div class="text-muted small text-uppercase">CSV Updates</div>
+            <div class="display-6 fw-semibold">{{ total }}</div>
+            <div class="small text-muted">not applied yet</div>
+        </div></div>
+    </div>
+    <div class="col-6 col-xl-2">
+        <div class="card summary-card h-100"><div class="card-body">
+            <div class="text-muted small text-uppercase">Google</div>
+            <div class="display-6 fw-semibold text-primary">{{ google_count }}</div>
+            <div class="small text-muted">room/OU rows</div>
+        </div></div>
+    </div>
+    <div class="col-6 col-xl-2">
+        <div class="card summary-card h-100"><div class="card-body">
+            <div class="text-muted small text-uppercase">Incident IQ</div>
+            <div class="display-6 fw-semibold text-info">{{ iiq_count }}</div>
+            <div class="small text-muted">bulk update rows</div>
+        </div></div>
+    </div>
+    <div class="col-6 col-xl-2">
+        <div class="card summary-card h-100"><div class="card-body">
+            <div class="text-muted small text-uppercase">Disposal</div>
+            <div class="display-6 fw-semibold text-dark">{{ disposal_count }}</div>
+            <div class="small text-muted">property rows</div>
+        </div></div>
+    </div>
+    <div class="col-6 col-xl-2">
+        <div class="card summary-card h-100"><div class="card-body">
+            <div class="text-muted small text-uppercase">Local Review</div>
+            <div class="display-6 fw-semibold text-warning">{{ local_count }}</div>
+            <div class="small text-muted">missing/review rows</div>
+        </div></div>
+    </div>
+    <div class="col-6 col-xl-2">
+        <div class="card summary-card h-100"><div class="card-body">
+            <div class="text-muted small text-uppercase">Sessions</div>
+            <div class="display-6 fw-semibold">{{ by_session|length }}</div>
+            <div class="small text-muted">with updates</div>
+        </div></div>
+    </div>
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-12 col-xl-8">
+        <div class="card h-100">
+            <div class="card-header bg-white">
+                <h5 class="mb-0">Download CSVs</h5>
+                <div class="small text-muted">These downloads do not write back to either external system. They only prepare files for manual import/review.</div>
+            </div>
+            <div class="card-body">
+                <div class="d-flex flex-wrap gap-2 mb-3">
+                    <a href="/exports/google-admin.csv" class="btn btn-outline-primary">Google Admin Room-Move CSV</a>
+                    <a href="/exports/incident-iq.csv" class="btn btn-outline-info">Incident IQ Bulk Update CSV</a>
+                    <a href="/exports/disposal.csv" class="btn btn-outline-dark">Disposal List CSV</a>
+                    <a href="/exports/pending-actions.csv" class="btn btn-outline-secondary">All CSV Updates</a>
+                    <a href="/exports/audit-package.zip" class="btn btn-success">Full CSV ZIP</a>
+                </div>
+                <div class="alert alert-light border small mb-0">
+                    Suggested process: download the ZIP at the end of a site/day, process the CSVs manually, then mark the matching group as <strong>Exported</strong> or <strong>Applied</strong> below. Keep <strong>Applied</strong> for updates that were actually completed in Google Admin / Incident IQ.
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="col-12 col-xl-4">
+        <div class="card h-100">
+            <div class="card-header bg-white">
+                <h5 class="mb-0">Mark Progress</h5>
+                <div class="small text-muted">Local tracking only. This does not update Google or IIQ.</div>
+            </div>
+            <div class="card-body">
+                {% for target in ['All', 'Google Admin', 'Incident IQ', 'Disposal', 'Local App'] %}
+                <div class="d-flex flex-wrap gap-2 align-items-center border-bottom py-2">
+                    <div class="fw-semibold me-auto">{{ target }}</div>
+                    <form method="post" action="/exports/mark-exported" class="d-inline">
+                        <input type="hidden" name="target_system" value="{{ target }}">
+                        <button class="btn btn-outline-success btn-sm" type="submit">Mark Exported</button>
+                    </form>
+                    <form method="post" action="/exports/mark-applied" class="d-inline" onsubmit="return confirm('Mark these update rows as Applied after you manually completed them?');">
+                        <input type="hidden" name="target_system" value="{{ target }}">
+                        <button class="btn btn-outline-secondary btn-sm" type="submit">Mark Applied</button>
+                    </form>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-12 col-xl-4">
+        <div class="card h-100">
+            <div class="card-header bg-white"><h5 class="mb-0">Updates by Session</h5></div>
+            <div class="table-responsive">
+                <table class="table table-sm table-hover mb-0 align-middle">
+                    <thead><tr><th>Room</th><th>Status</th><th>Rows</th><th>Open</th></tr></thead>
+                    <tbody>
+                    {% for row in by_session %}
+                    <tr>
+                        <td>
+                            <div class="fw-semibold">{{ row.campus }}</div>
+                            <div class="small text-muted">{{ row.room or '-' }}{% if row.cart %} / {{ row.cart }}{% endif %}</div>
+                        </td>
+                        <td><span class="badge text-bg-secondary">{{ row.status }}</span></td>
+                        <td>{{ row.count }}</td>
+                        <td><a href="/sessions/{{ row.id }}#pending-actions" class="btn btn-outline-primary btn-sm">Open</a></td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="4" class="text-center text-muted py-4">No CSV updates waiting.</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+    <div class="col-12 col-xl-8">
+        <div class="card h-100">
+            <div class="card-header bg-white d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <div>
+                    <h5 class="mb-0">CSV Updates Waiting</h5>
+                    <div class="small text-muted">Applied rows disappear from this list. Cancelled rows are ignored.</div>
+                </div>
+                <span class="badge text-bg-dark">{{ actions|length }} row(s)</span>
+            </div>
+            <div class="table-responsive export-center-table">
+                <table class="table table-striped table-sm align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th>System</th>
+                            <th>Update</th>
+                            <th>Room</th>
+                            <th>Device</th>
+                            <th>To / Reason</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    {% for action in actions %}
+                        <tr>
+                            <td>{{ action.target_system }}</td>
+                            <td>
+                                <div class="fw-semibold">{{ action.action_type }}</div>
+                                <div class="small text-muted">{{ action.notes or '-' }}</div>
+                            </td>
+                            <td>
+                                {% if action.session %}
+                                <a href="/sessions/{{ action.session_id }}#pending-actions">{{ action.session.campus }} {{ action.session.room or '' }}</a>
+                                {% else %}
+                                -
+                                {% endif %}
+                            </td>
+                            <td>
+                                <div>{{ action.device_type or 'Unknown' }}</div>
+                                <div class="small text-muted">{{ action.asset_tag or '-' }} / {{ action.serial_number or '-' }}</div>
+                            </td>
+                            <td class="small">{{ action.proposed_value or '-' }}</td>
+                            <td><span class="badge text-bg-secondary">{{ action.status }}</span></td>
+                        </tr>
+                    {% else %}
+                        <tr><td colspan="6" class="text-center text-muted py-4">No CSV updates waiting. Tiny miracle.</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

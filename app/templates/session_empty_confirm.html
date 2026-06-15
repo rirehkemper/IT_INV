@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-12 col-lg-8">
+        <div class="card border-warning">
+            <div class="card-header bg-warning-subtle">
+                <h4 class="mb-0">No Expected Inventory Found</h4>
+            </div>
+            <div class="card-body">
+                <p class="lead mb-2">{{ message }}</p>
+                <div class="alert alert-light border small">
+                    <div><strong>Session:</strong> #{{ session.id }}</div>
+                    <div><strong>Campus:</strong> {{ session.campus }}</div>
+                    <div><strong>Room/Cart:</strong> {{ session.room or '-' }}{% if session.cart %} / {{ session.cart }}{% endif %}</div>
+                    <div><strong>Mapped Google OU:</strong> {{ session.google_ou_path_display or '-' }}</div>
+                    <div><strong>Mapped Incident IQ Location:</strong> {{ session.incident_iq_location_name or '-' }}</div>
+                </div>
+
+                <p class="mb-3">
+                    This usually means the room mapping exists, but Google Admin and Incident IQ did not return any devices for it.
+                    Continue if this is a real empty room, storage/repair area, or if you want to scan devices manually. Cancel if this was the wrong room.
+                </p>
+
+                <div class="d-flex flex-wrap gap-2">
+                    <form method="post" action="/sessions/{{ session.id }}/continue-empty">
+                        <button class="btn btn-primary btn-lg" type="submit">Continue Empty Session</button>
+                    </form>
+                    <form method="post" action="/sessions/{{ session.id }}/delete" onsubmit="return confirm('Cancel and delete this empty session?');">
+                        <input type="hidden" name="confirm_delete" value="DELETE">
+                        <button class="btn btn-outline-danger btn-lg" type="submit">Cancel / Delete Session</button>
+                    </form>
+                    <a href="/sessions/new" class="btn btn-outline-secondary btn-lg">Start Different Session</a>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

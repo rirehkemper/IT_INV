@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="row g-3 mb-3">
-    <div class="col-12 col-md-4">
+    <div class="col-12 col-md-3">
         <div class="card summary-card h-100">
             <div class="card-body">
                 <h6 class="text-uppercase text-muted">Recent Sessions</h6>
@@ -9,64 +9,134 @@
             </div>
         </div>
     </div>
-    <div class="col-12 col-md-4">
+    <div class="col-12 col-md-3">
         <div class="card summary-card h-100">
             <div class="card-body">
-                <h6 class="text-uppercase text-muted">Recent Lookups</h6>
-                <p class="display-6 fw-bold mb-0">{{ recent_logs|length }}</p>
+                <h6 class="text-uppercase text-muted">CSV Updates Waiting</h6>
+                <p class="display-6 fw-bold mb-0 {% if export_context.total > 0 %}text-primary{% endif %}">{{ export_context.total }}</p>
+                <div class="small text-muted">Google {{ export_context.google_count }} · IIQ {{ export_context.iiq_count }} · Disposal {{ export_context.disposal_count }}</div>
             </div>
         </div>
     </div>
-    <div class="col-12 col-md-4">
+    <div class="col-12 col-md-3">
         <div class="card summary-card h-100">
             <div class="card-body d-grid">
-                <h6 class="text-uppercase text-muted">Quick Action</h6>
+                <h6 class="text-uppercase text-muted">Room Work</h6>
                 <a href="/sessions/new" class="btn btn-primary btn-lg mt-2">Start Inventory Session</a>
+            </div>
+        </div>
+    </div>
+    <div class="col-12 col-md-3">
+        <div class="card summary-card h-100">
+            <div class="card-body d-grid">
+                <h6 class="text-uppercase text-muted">CSV Work</h6>
+                <a href="/exports" class="btn btn-success btn-lg mt-2">Open Export Center</a>
             </div>
         </div>
     </div>
 </div>
 
+<div class="alert alert-light border d-flex flex-wrap justify-content-between align-items-center gap-2" role="alert">
+    <div>
+        <strong>CSV-first workflow:</strong> verify rooms, create update rows, export CSVs, manually process Google Admin / Incident IQ, then mark rows exported or applied.
+    </div>
+    <a href="/exports/audit-package.zip" class="btn btn-outline-success btn-sm">Download Full CSV ZIP</a>
+</div>
+
 <div class="row g-3">
-    <div class="col-12 col-lg-7">
+    <div class="col-12 col-xl-8">
         <div class="card h-100">
             <div class="card-header bg-white d-flex justify-content-between align-items-center">
-                <h5 class="mb-0">Recent Sessions</h5>
+                <h5 class="mb-0">Recent Room Sessions</h5>
+                <a href="/sessions/new" class="btn btn-sm btn-outline-primary">New Session</a>
             </div>
             <div class="table-responsive">
-                <table class="table table-striped table-hover mb-0">
+                <table class="table table-striped table-hover mb-0 align-middle">
                     <thead>
                         <tr>
-                            <th>ID</th>
-                            <th>Campus</th>
-                            <th>Type</th>
-                            <th>Room/Cart</th>
+                            <th>Room</th>
                             <th>Status</th>
+                            <th>Progress</th>
+                            <th>Issues</th>
+                            <th>CSV Rows</th>
                             <th>Open</th>
+                            <th>Delete</th>
                         </tr>
                     </thead>
                     <tbody>
                     {% for session in recent_sessions %}
+                        {% set row = session_summaries.get(session.id) %}
+                        {% set summary = row.summary if row else None %}
+                        {% set update_count = row.update_count if row else 0 %}
                         <tr>
-                            <td>{{ session.id }}</td>
-                            <td>{{ session.campus }}</td>
-                            <td>{{ session.session_type }}</td>
-                            <td>{{ session.room or '-' }}{% if session.cart %} / {{ session.cart }}{% endif %}</td>
-                            <td>{{ session.status }}</td>
-                            <td><a href="/sessions/{{ session.id }}" class="btn btn-sm btn-outline-primary">View</a></td>
+                            <td>
+                                <div class="fw-semibold">{{ session.campus }}</div>
+                                <div class="small text-muted">{{ session.session_type }} · {{ session.room or '-' }}{% if session.cart %} / {{ session.cart }}{% endif %}</div>
+                            </td>
+                            <td>
+                                {% if session.status == 'Completed' %}
+                                    <span class="badge text-bg-secondary">Completed</span>
+                                {% elif session.status == 'Submitted - Awaiting Updates' %}
+                                    <span class="badge text-bg-primary">Updates Ready</span>
+                                {% elif session.status == 'Open' %}
+                                    <span class="badge text-bg-success">Open</span>
+                                {% elif session.status == 'Unmapped - Review' %}
+                                    <span class="badge text-bg-warning">Unmapped</span>
+                                {% else %}
+                                    <span class="badge text-bg-light text-dark border">{{ session.status }}</span>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if summary %}
+                                <div class="small"><strong>{{ summary.present_matched }}</strong> / {{ summary.physical_expected_devices }} found</div>
+                                <div class="progress room-progress" role="progressbar" aria-label="Room progress">
+                                    {% set pct = ((summary.present_matched / summary.physical_expected_devices) * 100) if summary.physical_expected_devices else 0 %}
+                                    <div class="progress-bar" style="width: {{ pct|round(0) }}%"></div>
+                                </div>
+                                {% else %}
+                                <span class="small text-muted">No summary</span>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if summary %}
+                                <div class="small">
+                                    <span class="text-warning">Not checked {{ summary.not_scanned }}</span><br>
+                                    <span class="text-danger">Missing {{ summary.missing_after_reconcile }}</span> · <span class="text-primary">Unexpected {{ summary.unexpected }}</span>
+                                </div>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if update_count > 0 %}
+                                    <span class="badge text-bg-primary">{{ update_count }}</span>
+                                {% else %}
+                                    <span class="small text-muted">0</span>
+                                {% endif %}
+                            </td>
+                            <td><a href="/sessions/{{ session.id }}" class="btn btn-sm btn-outline-primary">Open</a></td>
+                            <td>
+                                {% if session.status != 'Completed' %}
+                                <form method="post" action="/sessions/{{ session.id }}/delete" onsubmit="return confirm('Delete this inventory session? This removes scans, expected rows, and staged actions for this session only.');">
+                                    <input type="hidden" name="confirm_delete" value="DELETE">
+                                    <button class="btn btn-sm btn-outline-danger" type="submit">Delete</button>
+                                </form>
+                                {% else %}
+                                <span class="small text-muted">Completed</span>
+                                {% endif %}
+                            </td>
                         </tr>
                     {% else %}
-                        <tr><td colspan="6" class="text-center py-4 text-muted">No sessions yet.</td></tr>
+                        <tr><td colspan="7" class="text-center py-4 text-muted">No sessions yet.</td></tr>
                     {% endfor %}
                     </tbody>
                 </table>
             </div>
         </div>
     </div>
-    <div class="col-12 col-lg-5">
+    <div class="col-12 col-xl-4">
         <div class="card h-100">
-            <div class="card-header bg-white">
+            <div class="card-header bg-white d-flex justify-content-between align-items-center">
                 <h5 class="mb-0">Recent Audit Activity</h5>
+                <a href="/audit" class="btn btn-sm btn-outline-secondary">View Log</a>
             </div>
             <div class="table-responsive">
                 <table class="table table-sm table-striped mb-0">

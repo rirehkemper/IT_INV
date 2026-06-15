@@ -4,7 +4,7 @@ from sqlalchemy import inspect
 
 from app.config import get_settings
 from app.database import Base, engine
-from app.routers import actions, admin, audit, dashboard, devices, mappings, sessions
+from app.routers import actions, admin, audit, dashboard, devices, export_center, mappings, sessions
 from app.services.inventory_service import seed_default_location_mappings
 from app.database import SessionLocal
 
@@ -17,6 +17,7 @@ app.mount("/static", StaticFiles(directory="app/static"), name="static")
 app.include_router(dashboard.router)
 app.include_router(sessions.router)
 app.include_router(devices.router)
+app.include_router(export_center.router)
 app.include_router(actions.router)
 app.include_router(admin.router)
 app.include_router(audit.router)

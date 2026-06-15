@@ -3,6 +3,7 @@ import ast
 import csv
 import io
 import json
+import re
 
 from sqlalchemy.orm import Session
 
@@ -26,6 +27,93 @@ def list_pending_actions(db: Session, session_id: int) -> list[PendingAction]:
         .filter(PendingAction.session_id == session_id)
         .order_by(PendingAction.created_at.desc(), PendingAction.id.desc())
         .all()
+    )
+
+
+def list_disposal_actions(db: Session, session_id: int) -> list[PendingAction]:
+    return (
+        db.query(PendingAction)
+        .filter(
+            PendingAction.session_id == session_id,
+            PendingAction.action_type == "Dispose Asset",
+            PendingAction.target_system == "Disposal",
+            PendingAction.status.notin_(["Cancelled"]),
+        )
+        .order_by(PendingAction.created_at.desc(), PendingAction.id.desc())
+        .all()
+    )
+
+
+def stage_disposal_action(
+    db: Session,
+    session_id: int,
+    *,
+    source_kind: str,
+    item_id: int,
+    reason: str | None = "End Of Life",
+    disposal_method: str | None = "Other",
+) -> PendingAction | None:
+    """Add an expected or scanned device to the local disposal list.
+
+    Disposal is tracked as a PendingAction so no database migration is required.
+    Export is CSV-only in this pass; it does not write to Google Admin or IIQ.
+    """
+    session = get_session(db, session_id)
+    if not session:
+        return None
+
+    source_kind = (source_kind or "").strip().lower()
+    reason = (reason or "End Of Life").strip()
+    disposal_method = (disposal_method or "Other").strip()
+
+    expected_item = None
+    inventory_item = None
+    if source_kind == "expected":
+        expected_item = (
+            db.query(ExpectedInventoryItem)
+            .filter(ExpectedInventoryItem.id == item_id, ExpectedInventoryItem.session_id == session_id)
+            .first()
+        )
+        if not expected_item:
+            return None
+        device_type = expected_item.device_type or "Unknown"
+        asset_tag = expected_item.asset_tag
+        serial_number = expected_item.serial_number
+        current_value = expected_item.location or expected_item.org_unit_path or session.expected_location_label
+    elif source_kind == "inventory":
+        inventory_item = (
+            db.query(InventoryItem)
+            .filter(InventoryItem.id == item_id, InventoryItem.session_id == session_id)
+            .first()
+        )
+        if not inventory_item:
+            return None
+        device_type = inventory_item.device_type or "Unknown"
+        asset_tag = inventory_item.asset_tag
+        serial_number = inventory_item.serial_number
+        current_value = f"Scanned in {session.expected_location_label or session.room or session.campus}"
+    else:
+        return None
+
+    if not asset_tag and not serial_number:
+        return None
+
+    notes = f"Disposal method: {disposal_method}. Reason: {reason}. Source: {source_kind}."
+    return stage_action(
+        db,
+        session_id,
+        {
+            "expected_item_id": expected_item.id if expected_item else None,
+            "inventory_item_id": inventory_item.id if inventory_item else None,
+            "action_type": "Dispose Asset",
+            "target_system": "Disposal",
+            "device_type": device_type,
+            "asset_tag": asset_tag,
+            "serial_number": serial_number,
+            "current_value": current_value,
+            "proposed_value": reason,
+            "notes": notes,
+        },
     )
 
 
@@ -128,7 +216,7 @@ def build_actions_for_physical_device(db: Session, session_id: int, physical_dev
                 proposed_value=proposed_value,
                 expected_item_id=physical_device.get("matched_expected_item_id"),
                 notes=create_notes,
-                button_label="Stage IIQ Create",
+                button_label="Create IIQ Asset",
             )
         )
     elif status == "Review - Missing from Google expected OU" and is_chromebook:
@@ -143,7 +231,7 @@ def build_actions_for_physical_device(db: Session, session_id: int, physical_dev
                 proposed_value=session.google_ou_path_api,
                 expected_item_id=physical_device.get("matched_expected_item_id"),
                 notes="Review Google placement before moving or restoring this Chromebook.",
-                button_label="Stage Google Review / Move",
+                button_label="Review Google Room",
             )
         )
     elif status == "Review - Google OU Mismatch":
@@ -161,7 +249,7 @@ def build_actions_for_physical_device(db: Session, session_id: int, physical_dev
                 proposed_value=session.google_ou_path_api,
                 expected_item_id=physical_device.get("matched_expected_item_id"),
                 notes=f"Move the Google Admin device into the session OU after confirmation.{preserve_note}",
-                button_label="Stage Google OU Move",
+                button_label="Move Google to This Room",
             )
         )
     elif status == "Review - IIQ Location Mismatch":
@@ -179,7 +267,7 @@ def build_actions_for_physical_device(db: Session, session_id: int, physical_dev
                 proposed_value=session.incident_iq_location_name,
                 expected_item_id=physical_device.get("matched_expected_item_id"),
                 notes=f"Update the Incident IQ asset to the mapped session location.{preserve_note}",
-                button_label="Stage IIQ Location Update",
+                button_label="Move IIQ to This Room",
             )
         )
 
@@ -210,7 +298,7 @@ def build_actions_for_physical_device(db: Session, session_id: int, physical_dev
             proposed_value="Needs Review",
             expected_item_id=physical_device.get("matched_expected_item_id"),
             notes="Flag this device for manual review.",
-            button_label="Mark Needs Review",
+            button_label="Flag for Later",
         )
     )
     return _dedupe_action_dicts(actions)
@@ -247,7 +335,7 @@ def build_actions_for_chromebook_comparison(session_id: int, comparison_row: dic
                 current_value="Missing in Incident IQ",
                 proposed_value=proposed_value,
                 notes=create_notes,
-                button_label="Stage IIQ Create",
+                button_label="Create IIQ Asset",
             )
         )
     elif match_status == "Missing from Google Expected OU":
@@ -261,7 +349,7 @@ def build_actions_for_chromebook_comparison(session_id: int, comparison_row: dic
                 current_value="Missing from Google expected OU",
                 proposed_value=comparison_row.get("google_ou") or "Review OU placement",
                 notes="Manual review is required before any Google OU move.",
-                button_label="Stage Google Review / Move",
+                button_label="Review Google Room",
             )
         )
     elif match_status == "Asset Tag Mismatch":
@@ -275,7 +363,7 @@ def build_actions_for_chromebook_comparison(session_id: int, comparison_row: dic
                 current_value=f"Google={comparison_row.get('google_asset_tag') or '-'} | IIQ={comparison_row.get('iiq_asset_tag') or '-'}",
                 proposed_value="Identifier review required",
                 notes="Do not auto-update identifiers. Review both systems manually.",
-                button_label="Stage Identifier Review",
+                button_label="Review Identifiers",
             )
         )
     elif match_status == "Serial Mismatch":
@@ -289,7 +377,7 @@ def build_actions_for_chromebook_comparison(session_id: int, comparison_row: dic
                 current_value=f"Google={comparison_row.get('google_serial') or '-'} | IIQ={comparison_row.get('iiq_serial') or '-'}",
                 proposed_value="Manual review required",
                 notes="Serial mismatch should never auto-stage an update.",
-                button_label="Manual Review Only",
+                button_label="Review Only",
             )
         )
     elif match_status == "Google OU Mismatch":
@@ -303,7 +391,7 @@ def build_actions_for_chromebook_comparison(session_id: int, comparison_row: dic
                 current_value=comparison_row.get("google_ou"),
                 proposed_value="Mapped session OU",
                 notes=f"Move the Chromebook into the mapped Google OU after confirmation.{preserve_note}",
-                button_label="Stage Google OU Move",
+                button_label="Move Google to This Room",
             )
         )
         if preserve_note:
@@ -317,7 +405,7 @@ def build_actions_for_chromebook_comparison(session_id: int, comparison_row: dic
                     current_value=comparison_row.get("iiq_assigned_user") or comparison_row.get("google_annotated_user"),
                     proposed_value="Preserve existing assignment",
                     notes=preserve_note.strip(),
-                    button_label="Stage Assignment Preserve",
+                    button_label="Preserve User",
                 )
             )
     elif match_status == "IIQ Location Mismatch":
@@ -331,7 +419,7 @@ def build_actions_for_chromebook_comparison(session_id: int, comparison_row: dic
                 current_value=comparison_row.get("iiq_location"),
                 proposed_value="Mapped session location",
                 notes=f"Update Incident IQ after staged confirmation.{preserve_note}",
-                button_label="Stage IIQ Location Update",
+                button_label="Move IIQ to This Room",
             )
         )
         if preserve_note:
@@ -345,7 +433,7 @@ def build_actions_for_chromebook_comparison(session_id: int, comparison_row: dic
                     current_value=comparison_row.get("iiq_assigned_user") or comparison_row.get("google_annotated_user"),
                     proposed_value="Preserve existing assignment",
                     notes=preserve_note.strip(),
-                    button_label="Stage Assignment Preserve",
+                    button_label="Preserve User",
                 )
             )
 
@@ -360,7 +448,7 @@ def build_actions_for_chromebook_comparison(session_id: int, comparison_row: dic
                 current_value=f"Google={comparison_row.get('google_annotated_user') or '-'} | IIQ={comparison_row.get('iiq_assigned_user') or '-'}",
                 proposed_value="Review assignment mismatch",
                 notes="Assignment mismatch exists across systems.",
-                button_label="Stage Assignment Review",
+                button_label="Review User Assignment",
             )
         )
     elif assignment_status == "IIQ Assignment Only":
@@ -374,7 +462,7 @@ def build_actions_for_chromebook_comparison(session_id: int, comparison_row: dic
                 current_value=comparison_row.get("google_annotated_user") or "Blank",
                 proposed_value=comparison_row.get("iiq_assigned_user"),
                 notes="Informational recommendation only. Stage manually if approved.",
-                button_label="Stage Google Assignment Update",
+                button_label="Copy User to Google",
             )
         )
     elif assignment_status == "Google Assignment Only":
@@ -388,7 +476,7 @@ def build_actions_for_chromebook_comparison(session_id: int, comparison_row: dic
                 current_value=comparison_row.get("iiq_assigned_user") or "Blank",
                 proposed_value=comparison_row.get("google_annotated_user"),
                 notes="Informational recommendation only. Stage manually if approved.",
-                button_label="Stage IIQ Assignment Update",
+                button_label="Copy User to IIQ",
             )
         )
 
@@ -403,7 +491,7 @@ def build_actions_for_chromebook_comparison(session_id: int, comparison_row: dic
                 current_value=match_status,
                 proposed_value="Needs Review",
                 notes="Track this Chromebook mismatch for follow-up.",
-                button_label="Mark Needs Review",
+                button_label="Flag for Later",
             )
         )
 
@@ -660,6 +748,66 @@ def export_google_staged_csv(db: Session, session_id: int) -> str:
             action.current_value or "", action.proposed_value or "", assigned_user, action.status,
             action.notes or "",
         ])
+    return buffer.getvalue()
+
+
+def export_disposal_csv(db: Session, session_id: int) -> str:
+    """Export the disposal list in a format that matches the district disposal form columns.
+
+    The uploaded form uses School, Department, Disposal Method, table columns for
+    MESD property tag, property description, serial number, unit price, and a
+    business-use-only disposal date. This CSV is designed to be attached to that
+    form or pasted into a spreadsheet backing it.
+    """
+    session = get_session(db, session_id)
+    if not session:
+        return ""
+
+    actions = list_disposal_actions(db, session_id)
+    buffer = io.StringIO()
+    headers = [
+        "School",
+        "Department",
+        "Disposal Method",
+        "Reason for Disposal",
+        "Requestor",
+        "Request Date",
+        "MESD Property Tag Number",
+        "Property Description",
+        "Serial Number",
+        "Unit Price",
+        "Business Use Only: Disposal Date",
+        "Session ID",
+        "Campus",
+        "Room",
+        "Cart",
+        "Source Notes",
+    ]
+    writer = csv.DictWriter(buffer, fieldnames=headers, lineterminator="\n")
+    writer.writeheader()
+
+    for action in actions:
+        context = _lookup_action_export_context(db, session_id, action)
+        disposal_method = _extract_note_value(action.notes, "Disposal method") or "Other"
+        reason = action.proposed_value or _extract_note_value(action.notes, "Reason") or "End Of Life"
+        writer.writerow({
+            "School": "Murphy Elementary School District",
+            "Department": "IT Department",
+            "Disposal Method": disposal_method,
+            "Reason for Disposal": reason,
+            "Requestor": settings.default_actor,
+            "Request Date": datetime.utcnow().strftime("%m/%d/%Y"),
+            "MESD Property Tag Number": context.get("asset_tag") or action.asset_tag or "",
+            "Property Description": context.get("model") or action.device_type or "",
+            "Serial Number": context.get("serial_number") or action.serial_number or "",
+            "Unit Price": "",
+            "Business Use Only: Disposal Date": "",
+            "Session ID": session.id,
+            "Campus": session.campus or "",
+            "Room": session.room or "",
+            "Cart": session.cart or "",
+            "Source Notes": action.notes or "",
+        })
     return buffer.getvalue()
 
 
@@ -924,6 +1072,19 @@ def _raw_nested_value(raw, parent_key: str, child_key: str):
     return None
 
 
+
+def _extract_note_value(notes: str | None, label: str) -> str | None:
+    cleaned = _clean(notes)
+    if not cleaned:
+        return None
+    pattern = re.compile(rf"{re.escape(label)}\s*:\s*([^.;|]+)", re.IGNORECASE)
+    match = pattern.search(cleaned)
+    if not match:
+        return None
+    value = match.group(1).strip()
+    return value or None
+
+
 def _first_non_empty(*values) -> str | None:
     for value in values:
         cleaned = _clean(value)
@@ -979,7 +1140,7 @@ def _build_actions_for_scanned_item(session, item: InventoryItem) -> list[dict]:
                 proposed_value=session.incident_iq_location_name,
                 inventory_item_id=item.id,
                 notes="Unknown scanned item. Create an Incident IQ asset only after staged review.",
-                button_label="Stage IIQ Create",
+                button_label="Create IIQ Asset",
             )
         )
         actions.append(
@@ -993,7 +1154,7 @@ def _build_actions_for_scanned_item(session, item: InventoryItem) -> list[dict]:
                 proposed_value="Needs Review",
                 inventory_item_id=item.id,
                 notes="Flag the unknown scan for manual follow-up.",
-                button_label="Mark Needs Review",
+                button_label="Flag for Later",
             )
         )
     elif item.reconciliation_status == "Present - Unexpected":
@@ -1011,7 +1172,7 @@ def _build_actions_for_scanned_item(session, item: InventoryItem) -> list[dict]:
                 proposed_value=session.incident_iq_location_name,
                 inventory_item_id=item.id,
                 notes=f"Update this asset to the current session room after review.{preserve_note}",
-                button_label="Stage IIQ Location Update",
+                button_label="Move IIQ to This Room",
             )
         )
         if normalize_text(item.device_type) == "chromebook" and session.google_ou_path_api:
@@ -1026,7 +1187,7 @@ def _build_actions_for_scanned_item(session, item: InventoryItem) -> list[dict]:
                     proposed_value=session.google_ou_path_api,
                     inventory_item_id=item.id,
                     notes="Stage a Google OU move to the current room OU after IIQ/location review.",
-                    button_label="Stage Google OU Move",
+                    button_label="Move Google to This Room",
                 )
             )
         actions.append(
@@ -1040,7 +1201,7 @@ def _build_actions_for_scanned_item(session, item: InventoryItem) -> list[dict]:
                 proposed_value="Needs Review",
                 inventory_item_id=item.id,
                 notes="Unexpected scanned item. Review before accepting location changes.",
-                button_label="Mark Needs Review",
+                button_label="Flag for Later",
             )
         )
     elif item.reconciliation_status == "Duplicate - Review":
@@ -1055,7 +1216,7 @@ def _build_actions_for_scanned_item(session, item: InventoryItem) -> list[dict]:
                 proposed_value="Duplicate scan review",
                 inventory_item_id=item.id,
                 notes="Duplicate scan detected. Review before accepting any change.",
-                button_label="Mark Needs Review",
+                button_label="Flag for Later",
             )
         )
         actions.append(
@@ -1249,3 +1410,215 @@ def _to_int(value) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+CSV_READY_STATUSES = {"Draft", "Staged", "Needs Review", "Exported", "Executed Mock", "Failed Mock"}
+FINAL_ACTION_STATUSES = {"Cancelled", "Applied"}
+
+
+def _all_csv_ready_actions(db: Session, target_system: str | None = None, include_applied: bool = False) -> list[PendingAction]:
+    query = db.query(PendingAction).filter(PendingAction.status.notin_(list({"Cancelled"} if include_applied else FINAL_ACTION_STATUSES)))
+    if target_system and target_system != "All":
+        query = query.filter(PendingAction.target_system == target_system)
+    return query.order_by(PendingAction.target_system.asc(), PendingAction.created_at.asc(), PendingAction.id.asc()).all()
+
+
+def get_export_center_context(db: Session) -> dict:
+    actions = _all_csv_ready_actions(db)
+    by_system: dict[str, int] = {}
+    by_status: dict[str, int] = {}
+    by_session: dict[int, dict] = {}
+    for action in actions:
+        by_system[action.target_system] = by_system.get(action.target_system, 0) + 1
+        by_status[action.status] = by_status.get(action.status, 0) + 1
+        session = action.session
+        if session and session.id not in by_session:
+            by_session[session.id] = {
+                "id": session.id,
+                "campus": session.campus,
+                "room": session.room,
+                "cart": session.cart,
+                "status": session.status,
+                "count": 0,
+            }
+        if session:
+            by_session[session.id]["count"] += 1
+    return {
+        "actions": actions,
+        "total": len(actions),
+        "by_system": by_system,
+        "by_status": by_status,
+        "by_session": sorted(by_session.values(), key=lambda row: (row.get("campus") or "", row.get("room") or "", row["id"])),
+        "google_count": by_system.get("Google Admin", 0),
+        "iiq_count": by_system.get("Incident IQ", 0),
+        "disposal_count": by_system.get("Disposal", 0),
+        "local_count": by_system.get("Local App", 0),
+    }
+
+
+def mark_csv_actions_status(db: Session, new_status: str, target_system: str | None = None) -> int:
+    allowed = {"Exported", "Applied", "Draft", "Staged"}
+    if new_status not in allowed:
+        return 0
+    actions = _all_csv_ready_actions(db, target_system=target_system, include_applied=False)
+    updated = 0
+    for action in actions:
+        if action.status == "Cancelled":
+            continue
+        action.status = new_status
+        action.updated_at = datetime.utcnow()
+        if new_status == "Applied":
+            action.executed_at = datetime.utcnow()
+            action.result_message = "Marked as applied after CSV/manual update."
+        elif new_status == "Exported":
+            action.result_message = "Marked as exported to CSV."
+        db.add(action)
+        updated += 1
+    db.commit()
+    return updated
+
+
+def export_all_pending_actions_csv(db: Session) -> str:
+    actions = _all_csv_ready_actions(db)
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow([
+        "session_id", "campus", "room", "cart", "session_status", "action_id", "action_type", "target_system",
+        "device_type", "asset_tag", "serial_number", "current_value", "proposed_value",
+        "action_status", "result_message", "notes", "created_at", "updated_at",
+    ])
+    for action in actions:
+        session = action.session
+        writer.writerow([
+            action.session_id,
+            session.campus if session else "",
+            session.room if session else "",
+            session.cart if session else "",
+            session.status if session else "",
+            action.id,
+            action.action_type,
+            action.target_system,
+            action.device_type or "",
+            action.asset_tag or "",
+            action.serial_number or "",
+            action.current_value or "",
+            action.proposed_value or "",
+            action.status,
+            action.result_message or "",
+            action.notes or "",
+            action.created_at.isoformat() if action.created_at else "",
+            action.updated_at.isoformat() if action.updated_at else "",
+        ])
+    return buffer.getvalue()
+
+
+def export_all_google_staged_csv(db: Session) -> str:
+    actions = _all_csv_ready_actions(db, target_system="Google Admin")
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow([
+        "session_id", "campus", "room", "cart", "action_id", "action_type", "device_type",
+        "asset_tag", "serial_number", "current_google_ou", "target_google_ou", "current_value",
+        "proposed_value", "assigned_or_recent_user", "status", "notes",
+    ])
+    for action in actions:
+        session = action.session
+        assigned_user = _extract_assigned_user(action.notes) or ""
+        writer.writerow([
+            action.session_id,
+            session.campus if session else "",
+            session.room if session else "",
+            session.cart if session else "",
+            action.id,
+            action.action_type,
+            action.device_type or "",
+            action.asset_tag or "",
+            action.serial_number or "",
+            action.current_value or "",
+            action.proposed_value or (session.google_ou_path_api if session else "") or "",
+            action.current_value or "",
+            action.proposed_value or "",
+            assigned_user,
+            action.status,
+            action.notes or "",
+        ])
+    return buffer.getvalue()
+
+
+def export_all_iiq_bulk_update_csv(db: Session) -> str:
+    actions = _all_csv_ready_actions(db, target_system="Incident IQ")
+    headers = _iiq_bulk_headers()
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=headers, lineterminator="\n")
+    writer.writeheader()
+    for action in actions:
+        session = action.session
+        context = _lookup_action_export_context(db, action.session_id, action)
+        row = {header: "" for header in headers}
+        row["Asset Tag"] = context.get("asset_tag") or ""
+        row["Serial Number"] = context.get("serial_number") or ""
+        row["Model Name"] = context.get("model") or ""
+        row["Owner"] = context.get("owner") or ""
+        row["Asset Status"] = context.get("status") or ""
+        target_location, target_room = _split_location_room(session.incident_iq_location_name if session else None)
+        if action.action_type in {"Update Incident IQ Location", "Create Incident IQ Asset"}:
+            row["Location"] = target_location or (session.campus if session else "") or ""
+            row["Room"] = target_room or (session.room if session else "") or ""
+        elif context.get("location") or context.get("room"):
+            row["Location"] = context.get("location") or ""
+            row["Room"] = context.get("room") or ""
+        if action.action_type == "Update Incident IQ Status" and action.proposed_value:
+            row["Asset Status"] = action.proposed_value
+        if action.action_type == "Update IIQ Assigned User" and action.proposed_value:
+            row["Owner"] = action.proposed_value
+        row["Notes"] = _build_bulk_note(session, action) if session else (action.notes or "")
+        writer.writerow(row)
+    return buffer.getvalue()
+
+
+def export_all_disposal_csv(db: Session) -> str:
+    actions = _all_csv_ready_actions(db, target_system="Disposal")
+    buffer = io.StringIO()
+    headers = [
+        "School",
+        "Department",
+        "Disposal Method",
+        "Reason for Disposal",
+        "Requestor",
+        "Request Date",
+        "MESD Property Tag Number",
+        "Property Description",
+        "Serial Number",
+        "Unit Price",
+        "Business Use Only: Disposal Date",
+        "Session ID",
+        "Campus",
+        "Room",
+        "Cart",
+        "Source Notes",
+    ]
+    writer = csv.DictWriter(buffer, fieldnames=headers, lineterminator="\n")
+    writer.writeheader()
+    for action in actions:
+        session = action.session
+        context = _lookup_action_export_context(db, action.session_id, action)
+        disposal_method = _extract_note_value(action.notes, "Disposal method") or "Other"
+        reason = action.proposed_value or _extract_note_value(action.notes, "Reason") or "End Of Life"
+        writer.writerow({
+            "School": "Murphy Elementary School District",
+            "Department": "IT Department",
+            "Disposal Method": disposal_method,
+            "Reason for Disposal": reason,
+            "Requestor": settings.default_actor,
+            "Request Date": datetime.utcnow().strftime("%m/%d/%Y"),
+            "MESD Property Tag Number": context.get("asset_tag") or action.asset_tag or "",
+            "Property Description": context.get("model") or action.device_type or "",
+            "Serial Number": context.get("serial_number") or action.serial_number or "",
+            "Unit Price": "",
+            "Business Use Only: Disposal Date": "",
+            "Session ID": action.session_id,
+            "Campus": session.campus if session else "",
+            "Room": session.room if session else "",
+            "Cart": session.cart if session else "",
+            "Source Notes": action.notes or "",
+        })
+    return buffer.getvalue()

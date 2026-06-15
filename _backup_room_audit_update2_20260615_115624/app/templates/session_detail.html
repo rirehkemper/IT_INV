@@ -1,0 +1,641 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-start mb-3 gap-3">
+    <div>
+        <div class="d-flex align-items-center gap-2 mb-1">
+            <h3 class="mb-0">Room Audit: {{ session.campus }}{% if session.room %} — {{ session.room }}{% endif %}</h3>
+            {% if session.status == 'Open' %}
+                <span class="badge text-bg-success">Open</span>
+            {% elif session.status == 'Reconciled' %}
+                <span class="badge text-bg-info">Checked</span>
+            {% elif session.status == 'Completed' %}
+                <span class="badge text-bg-secondary">Completed</span>
+            {% elif session.status == 'Unmapped - Review' %}
+                <span class="badge text-bg-warning">Unmapped - Review</span>
+            {% elif session.status == 'Submitted - Awaiting Updates' %}
+                <span class="badge text-bg-primary">Updates Ready</span>
+            {% elif session.status == 'Error' %}
+                <span class="badge text-bg-danger">Error</span>
+            {% else %}
+                <span class="badge text-bg-secondary">{{ session.status }}</span>
+            {% endif %}
+        </div>
+        <div class="text-muted small">
+            Session #{{ session.id }} · {{ session.session_type }}{% if session.cart %} · Cart {{ session.cart }}{% endif %}
+            {% if session.expected_location_label %} · {{ session.expected_location_label }}{% endif %}
+        </div>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+        {% if session.status != 'Completed' %}
+        <form method="post" action="/sessions/{{ session.id }}/refresh" class="d-inline">
+            <button class="btn btn-outline-primary btn-sm" type="submit">Reload Room Inventory</button>
+        </form>
+        <form method="post" action="/sessions/{{ session.id }}/reconcile" class="d-inline">
+            <button class="btn btn-outline-secondary btn-sm" type="submit">Check My Work</button>
+        </form>
+        <form method="post" action="/sessions/{{ session.id }}/submit" class="d-inline">
+            <button class="btn btn-primary btn-sm" type="submit">Create Update List</button>
+        </form>
+        {% endif %}
+        <div class="dropdown">
+            <button class="btn btn-outline-success btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown">Export</button>
+            <ul class="dropdown-menu dropdown-menu-end">
+                <li><a class="dropdown-item" href="/sessions/{{ session.id }}/export/scanned">Verified / Scanned Devices CSV</a></li>
+                <li><a class="dropdown-item" href="/sessions/{{ session.id }}/export/expected">Expected Room Inventory CSV</a></li>
+                <li><a class="dropdown-item" href="/sessions/{{ session.id }}/export/reconciliation">Room Audit Reconciliation CSV</a></li>
+                <li><hr class="dropdown-divider"></li>
+                <li><a class="dropdown-item" href="/sessions/{{ session.id }}/export/iiq-bulk">Incident IQ Bulk Update CSV</a></li>
+                <li><a class="dropdown-item" href="/sessions/{{ session.id }}/export/google-staged">Google Room Move CSV</a></li>
+                <li><a class="dropdown-item" href="/sessions/{{ session.id }}/export/pending-actions">Updates to Export CSV</a></li>
+                <li><a class="dropdown-item" href="/sessions/{{ session.id }}/export/audit-json">Full Audit JSON</a></li>
+            </ul>
+        </div>
+        <a href="/sessions/{{ session.id }}/report" class="btn btn-outline-info btn-sm">Room Report</a>
+        {% if session.status == 'Completed' %}
+        <form method="post" action="/sessions/{{ session.id }}/reopen" class="d-inline">
+            <button class="btn btn-warning btn-sm" type="submit">Reopen Room</button>
+        </form>
+        {% else %}
+        <form method="post" action="/sessions/{{ session.id }}/complete" class="d-inline">
+            <button class="btn btn-success btn-sm" type="submit">Mark Room Complete</button>
+        </form>
+        {% endif %}
+    </div>
+</div>
+
+{% if has_duplicates %}
+<div class="alert alert-warning d-flex align-items-center" role="alert">
+    <strong>Duplicate scans detected.</strong>&nbsp;One or more items were scanned more than once. Review items marked <em>Duplicate - Review</em> below.
+</div>
+{% endif %}
+
+{% if session.status == 'Unmapped - Review' %}
+<div class="card border-warning mb-3">
+    <div class="card-body">
+        <h5 class="card-title text-warning mb-2">This room is not mapped yet.</h5>
+        <p class="card-text mb-2">The app cannot preload the expected room inventory until it knows the matching Google OU and Incident IQ location.</p>
+        <div class="small mb-3">
+            <div><strong>Campus submitted:</strong> {{ session.campus or '-' }}</div>
+            <div><strong>Session type submitted:</strong> {{ session.session_type or '-' }}</div>
+            <div><strong>Room submitted:</strong> {{ session.room or '-' }}</div>
+            <div><strong>Cart submitted:</strong> {{ session.cart or '-' }}</div>
+        </div>
+        <a href="/sessions/{{ session.id }}/find-mapping" class="btn btn-warning btn-sm">Find / Assign Mapping</a>
+    </div>
+</div>
+{% endif %}
+
+<div class="row g-3 mb-3">
+    <div class="col-6 col-xl-2">
+        <div class="card summary-card h-100"><div class="card-body">
+            <div class="text-muted small text-uppercase">Expected</div>
+            <div class="display-6 fw-semibold">{{ summary.physical_expected_devices }}</div>
+            <div class="small text-muted">physical devices</div>
+        </div></div>
+    </div>
+    <div class="col-6 col-xl-2">
+        <div class="card summary-card h-100"><div class="card-body">
+            <div class="text-muted small text-uppercase">Found</div>
+            <div class="display-6 fw-semibold text-success">{{ summary.present_matched }}</div>
+            <div class="small text-muted">verified here</div>
+        </div></div>
+    </div>
+    <div class="col-6 col-xl-2">
+        <div class="card summary-card h-100"><div class="card-body">
+            <div class="text-muted small text-uppercase">Not Checked</div>
+            <div class="display-6 fw-semibold text-warning">{{ summary.not_scanned }}</div>
+            <div class="small text-muted">still waiting</div>
+        </div></div>
+    </div>
+    <div class="col-6 col-xl-2">
+        <div class="card summary-card h-100"><div class="card-body">
+            <div class="text-muted small text-uppercase">Missing</div>
+            <div class="display-6 fw-semibold text-danger">{{ summary.missing_after_reconcile }}</div>
+            <div class="small text-muted">after check</div>
+        </div></div>
+    </div>
+    <div class="col-6 col-xl-2">
+        <div class="card summary-card h-100"><div class="card-body">
+            <div class="text-muted small text-uppercase">Unexpected</div>
+            <div class="display-6 fw-semibold text-primary">{{ summary.unexpected }}</div>
+            <div class="small text-muted">found here</div>
+        </div></div>
+    </div>
+    <div class="col-6 col-xl-2">
+        <div class="card summary-card h-100"><div class="card-body">
+            <div class="text-muted small text-uppercase">Review</div>
+            <div class="display-6 fw-semibold {% if summary.review_needed > 0 %}text-danger{% endif %}">{{ summary.review_needed }}</div>
+            <div class="small text-muted">needs attention</div>
+        </div></div>
+    </div>
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-12 col-xl-4">
+        <div class="card h-100 border-primary">
+            <div class="card-header bg-white">
+                <h5 class="mb-0">Scan or Enter Device Found in This Room</h5>
+            </div>
+            <div class="card-body">
+            {% if session.status == 'Completed' %}
+                <div class="alert alert-secondary mb-0">
+                    This room is <strong>Completed</strong>. Click <em>Reopen Room</em> before adding scans.
+                </div>
+            {% else %}
+                <form method="post" action="/devices/scan/{{ session.id }}" class="row g-3">
+                    <div class="col-12 col-md-6">
+                        <label class="form-label">Device Type</label>
+                        <select name="device_type" class="form-select">
+                            {% for item in device_types %}
+                            <option value="{{ item }}" {% if item == 'Chromebook' %}selected{% endif %}>{{ item }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-6">
+                        <label class="form-label">Device Role</label>
+                        <input name="device_role" class="form-control" placeholder="Student / Staff / Shared">
+                    </div>
+                    <div class="col-12 col-md-6">
+                        <label class="form-label">Asset Tag</label>
+                        <input name="asset_tag" class="form-control form-control-lg" placeholder="Scan asset tag" autofocus>
+                    </div>
+                    <div class="col-12 col-md-6">
+                        <label class="form-label">Serial Number</label>
+                        <input name="serial_number" class="form-control form-control-lg" placeholder="Scan serial">
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label">Notes</label>
+                        <textarea name="notes" class="form-control" rows="2" placeholder="Optional: damaged, wrong room, missing charger, etc."></textarea>
+                    </div>
+                    <div class="col-12 d-grid">
+                        <button type="submit" class="btn btn-primary btn-lg">Check Device</button>
+                    </div>
+                </form>
+                <div class="small text-muted mt-3">
+                    Use this for devices that are physically in the room but not already obvious on the checklist. If records show the device elsewhere, the app will stage move/update options.
+                </div>
+            {% endif %}
+            </div>
+        </div>
+    </div>
+
+    <div class="col-12 col-xl-8">
+        <div class="card h-100">
+            <div class="card-header bg-white">
+                <h5 class="mb-0">Room Mapping</h5>
+            </div>
+            <div class="card-body">
+                <div class="row g-3">
+                    <div class="col-12 col-lg-4">
+                        <div class="text-muted small text-uppercase">Room</div>
+                        <div class="fw-semibold">{{ session.campus }}{% if session.room %} — {{ session.room }}{% endif %}</div>
+                        <div class="small text-muted">{{ session.session_type }}{% if session.cart %} · {{ session.cart }}{% endif %}</div>
+                    </div>
+                    <div class="col-12 col-lg-4">
+                        <div class="text-muted small text-uppercase">Google Room / OU</div>
+                        <div class="small text-break">{{ session.google_ou_path_display or 'Unmapped - Review' }}</div>
+                    </div>
+                    <div class="col-12 col-lg-4">
+                        <div class="text-muted small text-uppercase">Incident IQ Location</div>
+                        <div>{{ session.incident_iq_location_name or 'Unmapped - Review' }}</div>
+                        <div class="small text-muted">{{ session.incident_iq_location_id or '-' }}</div>
+                    </div>
+                </div>
+                {% if session.notes %}
+                <hr>
+                <div class="small"><strong>Session notes:</strong> {{ session.notes }}</div>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+
+<form id="bulkFoundForm" method="post" action="/sessions/{{ session.id }}/audit/verify-selected"></form>
+
+<div class="card mb-3" id="room-checklist">
+    <div class="card-header bg-white d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div>
+            <h5 class="mb-0">Room Checklist</h5>
+            <div class="small text-muted">Check devices that are physically in the room, then save them as found. Use Missing or Flag for Later only when something needs follow-up.</div>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            {% if session.status != 'Completed' %}
+            <button class="btn btn-success btn-sm" type="submit" form="bulkFoundForm">Save Checked as Found</button>
+            {% endif %}
+            <form method="post" action="/sessions/{{ session.id }}/actions/generate" class="d-inline">
+                <button class="btn btn-outline-dark btn-sm" type="submit">Find Needed Updates</button>
+            </form>
+        </div>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-hover table-sm align-middle mb-0 audit-table">
+            <thead>
+                <tr>
+                    <th class="text-center">Found</th>
+                    <th>Device</th>
+                    <th>Identifiers</th>
+                    <th>Current Records</th>
+                    <th>Audit State</th>
+                    <th>Record Status</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for row in physical_devices %}
+                <tr class="{% if row.scan_state == 'Present - Matched' %}table-success{% elif row.scan_state == 'Missing - Expected' %}table-danger{% elif row.physical_inventory_status != 'Good' %}table-warning{% endif %}">
+                    <td class="text-center">
+                        {% if row.scan_state == 'Present - Matched' %}
+                            <input class="form-check-input audit-check" type="checkbox" checked disabled title="Already found">
+                        {% elif session.status == 'Completed' %}
+                            <input class="form-check-input audit-check" type="checkbox" disabled>
+                        {% else %}
+                            <input class="form-check-input audit-check" type="checkbox" name="expected_item_ids" value="{{ row.matched_expected_item_id }}" form="bulkFoundForm">
+                        {% endif %}
+                    </td>
+                    <td>
+                        <div class="fw-semibold">{{ row.device_type or 'Unknown' }}</div>
+                        <div class="small text-muted">{{ row.assigned_user or 'No assigned user' }}</div>
+                    </td>
+                    <td>
+                        <div><strong>Asset:</strong> {{ row.asset_tag or '-' }}</div>
+                        <div><strong>Serial:</strong> {{ row.serial_number or '-' }}</div>
+                    </td>
+                    <td class="small">
+                        <div>
+                            {% if row.sources_present == 'Google Admin + Incident IQ' %}
+                                <span class="badge text-bg-primary">Google + IIQ</span>
+                            {% elif row.sources_present == 'Google Admin' %}
+                                <span class="badge text-bg-info">Google</span>
+                            {% elif row.sources_present == 'Incident IQ' %}
+                                <span class="badge text-bg-info">IIQ</span>
+                            {% else %}
+                                <span class="badge text-bg-secondary">{{ row.sources_present }}</span>
+                            {% endif %}
+                        </div>
+                        {% if row.google_ou_path %}<div class="text-break"><strong>Google:</strong> {{ row.google_ou_path }}</div>{% endif %}
+                        {% if row.incident_iq_location %}<div><strong>IIQ:</strong> {{ row.incident_iq_location }}</div>{% endif %}
+                    </td>
+                    <td>
+                        {% if row.scan_state == 'Present - Matched' %}
+                            <span class="badge text-bg-success">Found Here</span>
+                        {% elif row.scan_state == 'Missing - Expected' %}
+                            <span class="badge text-bg-danger">Missing</span>
+                        {% else %}
+                            <span class="badge text-bg-warning">Not Checked</span>
+                        {% endif %}
+                    </td>
+                    <td>
+                        {% if row.physical_inventory_status in ['Good', 'Match'] %}
+                            <span class="badge text-bg-success">Records OK</span>
+                        {% elif 'Conflict' in row.physical_inventory_status %}
+                            <span class="badge text-bg-danger">{{ row.physical_inventory_status }}</span>
+                        {% elif 'Review' in row.physical_inventory_status or 'Mismatch' in row.physical_inventory_status or row.physical_inventory_status == 'Review / Unknown' %}
+                            <span class="badge text-bg-warning">{{ row.physical_inventory_status }}</span>
+                        {% else %}
+                            <span class="badge text-bg-primary">{{ row.physical_inventory_status }}</span>
+                        {% endif %}
+                        {% if row.notes %}<div class="small text-muted mt-1">{{ row.notes }}</div>{% endif %}
+                    </td>
+                    <td>
+                        {% if session.status == 'Completed' %}
+                            <span class="small text-muted">Room completed</span>
+                        {% else %}
+                        <div class="d-flex flex-wrap gap-1">
+                            {% if row.scan_state != 'Present - Matched' %}
+                            <form method="post" action="/sessions/{{ session.id }}/audit/verify-expected" class="d-inline">
+                                <input type="hidden" name="expected_item_id" value="{{ row.matched_expected_item_id }}">
+                                <button class="btn btn-success btn-sm" type="submit">Found</button>
+                            </form>
+                            {% endif %}
+                            {% if row.scan_state != 'Present - Matched' %}
+                            <form method="post" action="/sessions/{{ session.id }}/audit/mark-missing" class="d-inline">
+                                <input type="hidden" name="expected_item_id" value="{{ row.matched_expected_item_id }}">
+                                <button class="btn btn-outline-danger btn-sm" type="submit">Missing</button>
+                            </form>
+                            {% endif %}
+                            <form method="post" action="/sessions/{{ session.id }}/audit/flag-review" class="d-inline">
+                                <input type="hidden" name="expected_item_id" value="{{ row.matched_expected_item_id }}">
+                                <button class="btn btn-outline-warning btn-sm" type="submit">Flag for Later</button>
+                            </form>
+                            {% for action in row.available_actions %}
+                            {% if action.target_system != 'Local App' or action.action_type not in ['Mark Needs Review', 'Mark Missing'] %}
+                            <form method="post" action="/sessions/{{ session.id }}/actions/stage" class="d-inline">
+                                <input type="hidden" name="expected_item_id" value="{{ action.expected_item_id or '' }}">
+                                <input type="hidden" name="inventory_item_id" value="{{ action.inventory_item_id or '' }}">
+                                <input type="hidden" name="action_type" value="{{ action.action_type }}">
+                                <input type="hidden" name="target_system" value="{{ action.target_system }}">
+                                <input type="hidden" name="device_type" value="{{ action.device_type or '' }}">
+                                <input type="hidden" name="asset_tag" value="{{ action.asset_tag or '' }}">
+                                <input type="hidden" name="serial_number" value="{{ action.serial_number or '' }}">
+                                <input type="hidden" name="current_value" value="{{ action.current_value or '' }}">
+                                <input type="hidden" name="proposed_value" value="{{ action.proposed_value or '' }}">
+                                <input type="hidden" name="notes" value="{{ action.notes or '' }}">
+                                <button class="btn btn-outline-primary btn-sm" type="submit">{{ action.button_label }}</button>
+                            </form>
+                            {% endif %}
+                            {% endfor %}
+                        </div>
+                        {% endif %}
+                    </td>
+                </tr>
+            {% else %}
+                <tr><td colspan="7" class="text-center py-4 text-muted">No expected devices loaded for this room.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div class="alert alert-info small" role="alert">
+    <strong>Fast audit workflow:</strong> Check found devices → save them as found → scan anything extra/wrong → use <strong>Create Update List</strong> or <strong>Find Needed Updates</strong> → export Google/Incident IQ CSVs. Live Incident IQ writes are still disabled; exports are the safe path.
+</div>
+
+<div class="card mb-3" id="pending-actions">
+    <div class="card-header bg-white d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div>
+            <h5 class="mb-0">Updates to Export / Follow Up</h5>
+            <div class="small text-muted">These are staged record changes, missing-device notes, or review items. Export CSVs when you are ready.</div>
+        </div>
+        <span class="badge text-bg-dark">{{ pending_actions|length }} item(s)</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-striped table-sm align-middle mb-0">
+            <thead>
+                <tr>
+                    <th>Update Needed</th>
+                    <th>System</th>
+                    <th>Device</th>
+                    <th>From</th>
+                    <th>To / Follow-up</th>
+                    <th>Status</th>
+                    <th>Buttons</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for action in pending_actions %}
+                <tr>
+                    <td>
+                        <div class="fw-semibold">{{ action.action_type }}</div>
+                        <div class="small text-muted">{{ action.notes or '-' }}</div>
+                    </td>
+                    <td>{{ action.target_system }}</td>
+                    <td>
+                        <div>{{ action.device_type or 'Unknown' }}</div>
+                        <div class="small text-muted">{{ action.asset_tag or '-' }} / {{ action.serial_number or '-' }}</div>
+                    </td>
+                    <td class="small">{{ action.current_value or '-' }}</td>
+                    <td class="small">{{ action.proposed_value or '-' }}</td>
+                    <td>
+                        {% if action.status == 'Draft' %}
+                            <span class="badge text-bg-secondary">Draft</span>
+                        {% elif action.status == 'Staged' %}
+                            <span class="badge text-bg-primary">Ready</span>
+                        {% elif action.status == 'Executed Mock' %}
+                            <span class="badge text-bg-success">Mock OK</span>
+                        {% elif action.status == 'Failed Mock' %}
+                            <span class="badge text-bg-danger">Mock Failed</span>
+                        {% elif action.status == 'Cancelled' %}
+                            <span class="badge text-bg-warning">Cancelled</span>
+                        {% else %}
+                            <span class="badge text-bg-warning">{{ action.status }}</span>
+                        {% endif %}
+                        {% if action.result_message %}<div class="small text-muted mt-1">{{ action.result_message }}</div>{% endif %}
+                    </td>
+                    <td>
+                        <div class="d-flex flex-wrap gap-1">
+                            {% if action.status == 'Draft' %}
+                            <form method="post" action="/sessions/{{ session.id }}/actions/stage" class="d-inline">
+                                <input type="hidden" name="action_id" value="{{ action.id }}">
+                                <button class="btn btn-outline-primary btn-sm" type="submit">Add to Export</button>
+                            </form>
+                            {% endif %}
+                            {% if action.status == 'Staged' %}
+                            <form method="post" action="/actions/{{ action.id }}/execute-mock" class="d-inline">
+                                <button class="btn btn-outline-secondary btn-sm" type="submit">Mock Test</button>
+                            </form>
+                            {% endif %}
+                            {% if action.status in ['Draft', 'Staged', 'Needs Review'] %}
+                            <form method="post" action="/actions/{{ action.id }}/cancel" class="d-inline">
+                                <button class="btn btn-outline-danger btn-sm" type="submit">Cancel</button>
+                            </form>
+                            {% endif %}
+                        </div>
+                    </td>
+                </tr>
+            {% else %}
+                <tr><td colspan="7" class="text-center py-4 text-muted">No update items yet. Mark something missing, scan an unexpected device, or click Find Needed Updates.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div class="accordion mb-3" id="advancedAuditAccordion">
+    <div class="accordion-item">
+        <h2 class="accordion-header" id="chromeCompareHeading">
+            <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#chromeCompareCollapse" aria-expanded="false" aria-controls="chromeCompareCollapse">
+                Advanced: Google Admin vs Incident IQ Chromebook Comparison
+                <span class="badge text-bg-primary ms-2">{{ chromebook_comparison|length }}</span>
+            </button>
+        </h2>
+        <div id="chromeCompareCollapse" class="accordion-collapse collapse" aria-labelledby="chromeCompareHeading" data-bs-parent="#advancedAuditAccordion">
+            <div class="accordion-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-striped table-sm mb-0">
+                        <thead>
+                            <tr>
+                                <th>Google Asset</th>
+                                <th>Google Serial</th>
+                                <th>Google OU</th>
+                                <th>Google User</th>
+                                <th>IIQ Asset</th>
+                                <th>IIQ Serial</th>
+                                <th>IIQ Location</th>
+                                <th>IIQ User</th>
+                                <th>Match</th>
+                                <th>Assignment</th>
+                                <th>Recommended</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                        {% for row in chromebook_comparison %}
+                            <tr>
+                                <td>{{ row.google_asset_tag or '-' }}</td>
+                                <td>{{ row.google_serial or '-' }}</td>
+                                <td class="small text-break">{{ row.google_ou or '-' }}</td>
+                                <td>{{ row.google_annotated_user or '-' }}</td>
+                                <td>{{ row.iiq_asset_tag or '-' }}</td>
+                                <td>{{ row.iiq_serial or '-' }}</td>
+                                <td>{{ row.iiq_location or '-' }}</td>
+                                <td>{{ row.iiq_assigned_user or '-' }}</td>
+                                <td>
+                                    {% if row.match_status == 'Match' %}
+                                        <span class="badge text-bg-success">Match</span>
+                                    {% elif 'Missing' in row.match_status %}
+                                        <span class="badge text-bg-primary">{{ row.match_status }}</span>
+                                    {% elif 'Conflict' in row.match_status %}
+                                        <span class="badge text-bg-danger">{{ row.match_status }}</span>
+                                    {% else %}
+                                        <span class="badge text-bg-warning">{{ row.match_status }}</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    {% if row.assignment_match_status == 'Match' %}
+                                        <span class="badge text-bg-success">Match</span>
+                                    {% elif row.assignment_match_status == 'Not Assigned / Unknown' %}
+                                        <span class="badge text-bg-secondary">Not Assigned / Unknown</span>
+                                    {% else %}
+                                        <span class="badge text-bg-warning">{{ row.assignment_match_status }}</span>
+                                    {% endif %}
+                                </td>
+                                <td class="small">{{ row.recommended_action }}</td>
+                                <td>
+                                    {% if row.match_status == 'Match' %}
+                                        <span class="text-muted small">No action</span>
+                                    {% else %}
+                                        <div class="d-flex flex-wrap gap-1">
+                                            {% for action in row.available_actions %}
+                                            <form method="post" action="/sessions/{{ session.id }}/actions/stage" class="d-inline">
+                                                <input type="hidden" name="expected_item_id" value="{{ action.expected_item_id or '' }}">
+                                                <input type="hidden" name="inventory_item_id" value="{{ action.inventory_item_id or '' }}">
+                                                <input type="hidden" name="action_type" value="{{ action.action_type }}">
+                                                <input type="hidden" name="target_system" value="{{ action.target_system }}">
+                                                <input type="hidden" name="device_type" value="{{ action.device_type or '' }}">
+                                                <input type="hidden" name="asset_tag" value="{{ action.asset_tag or '' }}">
+                                                <input type="hidden" name="serial_number" value="{{ action.serial_number or '' }}">
+                                                <input type="hidden" name="current_value" value="{{ action.current_value or '' }}">
+                                                <input type="hidden" name="proposed_value" value="{{ action.proposed_value or '' }}">
+                                                <input type="hidden" name="notes" value="{{ action.notes or '' }}">
+                                                <button class="btn btn-outline-secondary btn-sm" type="submit">{{ action.button_label }}</button>
+                                            </form>
+                                            {% endfor %}
+                                        </div>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                        {% else %}
+                            <tr><td colspan="12" class="text-center py-4 text-muted">No Chromebook comparison rows available.</td></tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="accordion-item">
+        <h2 class="accordion-header" id="rawSourceHeading">
+            <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#rawSourceCollapse" aria-expanded="false" aria-controls="rawSourceCollapse">
+                Advanced: Raw Source Records
+                <span class="badge text-bg-secondary ms-2">{{ raw_records|length }}</span>
+            </button>
+        </h2>
+        <div id="rawSourceCollapse" class="accordion-collapse collapse" aria-labelledby="rawSourceHeading" data-bs-parent="#advancedAuditAccordion">
+            <div class="accordion-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-striped table-sm mb-0">
+                        <thead>
+                            <tr>
+                                <th>Source</th>
+                                <th>Device Type</th>
+                                <th>Asset Tag</th>
+                                <th>Serial</th>
+                                <th>Location / OU</th>
+                                <th>Assigned User</th>
+                                <th>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                        {% for row in raw_records %}
+                            <tr>
+                                <td><span class="badge text-bg-secondary">{{ row.source_system }}</span></td>
+                                <td>{{ row.device_type or '-' }}</td>
+                                <td>{{ row.asset_tag or '-' }}</td>
+                                <td>{{ row.serial_number or '-' }}</td>
+                                <td class="small text-break">{{ row.org_unit_path or row.location or '-' }}</td>
+                                <td>{{ row.assigned_user or '-' }}</td>
+                                <td>{{ row.status or '-' }}</td>
+                            </tr>
+                        {% else %}
+                            <tr><td colspan="7" class="text-center py-4 text-muted">No raw source records available.</td></tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="accordion-item">
+        <h2 class="accordion-header" id="scannedHeading">
+            <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#scannedCollapse" aria-expanded="false" aria-controls="scannedCollapse">
+                Advanced: Verified / Scanned Devices
+                <span class="badge text-bg-secondary ms-2">{{ session.items|length }}</span>
+            </button>
+        </h2>
+        <div id="scannedCollapse" class="accordion-collapse collapse" aria-labelledby="scannedHeading" data-bs-parent="#advancedAuditAccordion">
+            <div class="accordion-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-striped table-sm mb-0">
+                        <thead>
+                            <tr>
+                                <th>ID</th>
+                                <th>Type</th>
+                                <th>Asset Tag</th>
+                                <th>Serial</th>
+                                <th>Assigned User</th>
+                                <th>Reconciliation</th>
+                                <th>Notes</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                        {% for item in session.items %}
+                            <tr>
+                                <td>{{ item.id }}</td>
+                                <td>{{ item.device_type or '-' }}</td>
+                                <td>{{ item.asset_tag or '-' }}</td>
+                                <td>{{ item.serial_number or '-' }}</td>
+                                <td>{{ item.assigned_user or '-' }}</td>
+                                <td>
+                                    {% if item.reconciliation_status == 'Present - Matched' %}
+                                        <span class="badge text-bg-success">Present - Matched</span>
+                                    {% elif item.reconciliation_status == 'Present - Unexpected' %}
+                                        <span class="badge text-bg-primary">Present - Unexpected</span>
+                                    {% elif item.reconciliation_status == 'Unknown - Review' or item.reconciliation_status == 'Duplicate - Review' or item.reconciliation_status == 'Mismatch - Review' %}
+                                        <span class="badge text-bg-warning">{{ item.reconciliation_status }}</span>
+                                    {% else %}
+                                        <span class="badge text-bg-danger">{{ item.reconciliation_status }}</span>
+                                    {% endif %}
+                                </td>
+                                <td class="small">{{ item.comparison_notes or '-' }}</td>
+                            </tr>
+                        {% else %}
+                            <tr><td colspan="7" class="text-center py-4 text-muted">No devices scanned or verified yet.</td></tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="accordion-item">
+        <h2 class="accordion-header" id="toolsHeading">
+            <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#toolsCollapse" aria-expanded="false" aria-controls="toolsCollapse">
+                Advanced: Test / Developer Tools
+            </button>
+        </h2>
+        <div id="toolsCollapse" class="accordion-collapse collapse" aria-labelledby="toolsHeading" data-bs-parent="#advancedAuditAccordion">
+            <div class="accordion-body d-flex flex-wrap gap-2">
+                <form method="post" action="/sessions/{{ session.id }}/actions/generate" class="d-inline">
+                    <button class="btn btn-outline-dark btn-sm" type="submit">Regenerate Recommended Actions</button>
+                </form>
+                <form method="post" action="/sessions/{{ session.id }}/actions/execute-all-mock" class="d-inline">
+                    <button class="btn btn-dark btn-sm" type="submit">Execute All Mock Actions</button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

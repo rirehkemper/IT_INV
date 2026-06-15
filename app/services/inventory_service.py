@@ -105,6 +105,49 @@ def get_session(db: Session, session_id: int) -> InventorySession | None:
     return db.query(InventorySession).filter(InventorySession.id == session_id).first()
 
 
+def count_expected_physical_devices(db: Session, session_id: int) -> int:
+    """Return the number of expected device rows with an asset tag or serial number.
+
+    The preload always creates a Local Mapping row so the session has mapping context.
+    That row should not count as inventory. This helper answers the field-work
+    question: did Google Admin or Incident IQ actually return any devices to audit?
+    """
+    return (
+        db.query(ExpectedInventoryItem)
+        .filter(ExpectedInventoryItem.session_id == session_id)
+        .filter(or_(ExpectedInventoryItem.asset_tag.isnot(None), ExpectedInventoryItem.serial_number.isnot(None)))
+        .count()
+    )
+
+
+def delete_session(db: Session, session_id: int, reason: str | None = None) -> bool:
+    """Delete an inventory session and its child inventory/action rows.
+
+    This is intentionally local-only. It does not write to Google Admin or Incident IQ.
+    AuditLog rows are retained because they are independent historical records.
+    """
+    session = get_session(db, session_id)
+    if not session:
+        return False
+
+    _create_audit_log(
+        db=db,
+        actor=settings.default_actor,
+        action="session_delete",
+        session=session,
+        source_system="Local App",
+        result="success",
+        details=reason or "Inventory session deleted by user before completion.",
+    )
+
+    session = get_session(db, session_id)
+    if not session:
+        return False
+    db.delete(session)
+    db.commit()
+    return True
+
+
 def list_audit_logs(db: Session, limit: int = 100) -> list[AuditLog]:
     return db.query(AuditLog).order_by(AuditLog.timestamp.desc()).limit(limit).all()
 
@@ -882,6 +925,235 @@ def scan_inventory_item(db: Session, session_id: int, payload: InventoryItemCrea
     }
 
 
+
+def find_scanned_item_for_expected(db: Session, session_id: int, expected_item: ExpectedInventoryItem) -> InventoryItem | None:
+    """Return an existing scanned/verified item that matches an expected row by asset tag or serial."""
+    asset_key = normalize_text(expected_item.asset_tag)
+    serial_key = normalize_text(expected_item.serial_number)
+    if not asset_key and not serial_key:
+        return None
+
+    rows = db.query(InventoryItem).filter(InventoryItem.session_id == session_id).all()
+    for row in rows:
+        if serial_key and normalize_text(row.serial_number) == serial_key:
+            return row
+        if asset_key and normalize_text(row.asset_tag) == asset_key:
+            return row
+    return None
+
+
+def verify_expected_item_present(db: Session, session_id: int, expected_item_id: int, actor: str | None = None) -> dict:
+    """Mark an expected device as physically found by creating a matched scan row if needed.
+
+    This is intentionally local-only. It does not write to Google Admin or Incident IQ.
+    It gives the room checklist a fast "Found" action without duplicating scans.
+    """
+    session = get_session(db, session_id)
+    if not session:
+        return {"success": False, "message": "Session not found.", "created": False, "item": None}
+    if session.status == "Completed":
+        return {"success": False, "message": "Session is completed. Reopen it before changing the room checklist.", "created": False, "item": None}
+
+    expected = (
+        db.query(ExpectedInventoryItem)
+        .filter(ExpectedInventoryItem.id == expected_item_id, ExpectedInventoryItem.session_id == session_id)
+        .first()
+    )
+    if not expected:
+        return {"success": False, "message": "Expected inventory row not found.", "created": False, "item": None}
+    if not expected.asset_tag and not expected.serial_number:
+        return {"success": False, "message": "Expected row has no asset tag or serial number to verify.", "created": False, "item": None}
+
+    existing = find_scanned_item_for_expected(db, session_id, expected)
+    if existing:
+        return {
+            "success": True,
+            "message": "Device was already marked found in this room.",
+            "created": False,
+            "item": existing,
+        }
+
+    item = InventoryItem(
+        session_id=session.id,
+        device_type=expected.device_type or "Unknown",
+        device_role=expected.device_role or "Expected Device",
+        asset_tag=(expected.asset_tag or "").strip() or None,
+        serial_number=(expected.serial_number or "").strip() or None,
+        campus=session.campus,
+        room=session.room or "",
+        cart=session.cart,
+        assigned_user=expected.assigned_user or session.assigned_user,
+        assigned_user_email=expected.assigned_user_email,
+        assigned_user_id=expected.assigned_user_id,
+        status="Verified",
+        notes="Verified present from room checklist.",
+        reconciliation_status="Present - Matched",
+        matched_expected_item_id=expected.id,
+        matched_source_system=expected.source_system,
+        comparison_notes="Verified present from room checklist.",
+    )
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+
+    _create_audit_log(
+        db=db,
+        actor=actor or settings.default_actor,
+        action="room_checklist_verified_found",
+        session=session,
+        source_system="Local App",
+        result="success",
+        details="Expected device marked found from the room checklist.",
+        device_type=item.device_type,
+        asset_tag=item.asset_tag,
+        serial_number=item.serial_number,
+    )
+
+    return {"success": True, "message": "Device marked found in this room.", "created": True, "item": item}
+
+
+def verify_expected_items_present(db: Session, session_id: int, expected_item_ids: list[int], actor: str | None = None) -> dict:
+    """Bulk mark selected expected devices as found."""
+    created = 0
+    already_found = 0
+    failed = 0
+    messages: list[str] = []
+
+    # Preserve order but avoid duplicate IDs from repeated form submissions.
+    seen: set[int] = set()
+    unique_ids: list[int] = []
+    for raw_id in expected_item_ids:
+        try:
+            expected_id = int(raw_id)
+        except (TypeError, ValueError):
+            failed += 1
+            continue
+        if expected_id not in seen:
+            seen.add(expected_id)
+            unique_ids.append(expected_id)
+
+    for expected_id in unique_ids:
+        result = verify_expected_item_present(db, session_id, expected_id, actor=actor)
+        if result.get("success"):
+            if result.get("created"):
+                created += 1
+            else:
+                already_found += 1
+        else:
+            failed += 1
+            if result.get("message"):
+                messages.append(result["message"])
+
+    return {
+        "success": failed == 0,
+        "created": created,
+        "already_found": already_found,
+        "failed": failed,
+        "message": "; ".join(messages[:3]) if messages else "",
+    }
+
+
+
+def find_expected_item_by_identifier(db: Session, session_id: int, identifier: str | None) -> ExpectedInventoryItem | None:
+    """Find an expected row in this session by asset tag or serial number."""
+    ident = normalize_text(identifier)
+    if not ident:
+        return None
+
+    rows = (
+        db.query(ExpectedInventoryItem)
+        .filter(ExpectedInventoryItem.session_id == session_id)
+        .order_by(ExpectedInventoryItem.source_system.asc(), ExpectedInventoryItem.id.asc())
+        .all()
+    )
+    for row in rows:
+        if row.asset_tag and normalize_text(row.asset_tag) == ident:
+            return row
+        if row.serial_number and normalize_text(row.serial_number) == ident:
+            return row
+    return None
+
+
+def quick_scan_identifier(
+    db: Session,
+    session_id: int,
+    identifier: str | None,
+    device_type: str | None = "Chromebook",
+    identifier_kind: str | None = "auto",
+    notes: str | None = None,
+    actor: str | None = None,
+) -> dict:
+    """Fast one-field scan workflow for walking room audits.
+
+    If the scanned identifier matches expected inventory, this marks the device found without
+    requiring the full manual scan form. If it does not match expected inventory, it records
+    the device as a scanned item so the existing reconciliation/update workflows can handle it.
+    """
+    session = get_session(db, session_id)
+    if not session:
+        return {"success": False, "message": "Session not found.", "matched_expected": False, "item": None}
+    if session.status == "Completed":
+        return {
+            "success": False,
+            "message": "Room is completed. Reopen it before scanning more devices.",
+            "matched_expected": False,
+            "item": None,
+        }
+
+    cleaned_identifier = (identifier or "").strip()
+    if not cleaned_identifier:
+        return {"success": False, "message": "Scan or enter an asset tag or serial number.", "matched_expected": False, "item": None}
+
+    expected = find_expected_item_by_identifier(db, session_id, cleaned_identifier)
+    if expected:
+        result = verify_expected_item_present(db, session_id, expected.id, actor=actor)
+        result["matched_expected"] = True
+        if result.get("success"):
+            label = expected.asset_tag or expected.serial_number or cleaned_identifier
+            if result.get("created"):
+                result["message"] = f"Found: {label} was checked off for this room."
+            else:
+                result["message"] = f"Already found: {label} was already checked off."
+        return result
+
+    kind = normalize_text(identifier_kind) or "auto"
+    asset_tag = None
+    serial_number = None
+    if kind == "serial":
+        serial_number = cleaned_identifier
+    else:
+        # Auto defaults to asset tag for unmatched scans because district barcode labels are
+        # usually asset tags. Use the Serial option when scanning a manufacturer serial.
+        asset_tag = cleaned_identifier
+
+    payload = InventoryItemCreate(
+        device_type=(device_type or "Unknown").strip() or "Unknown",
+        device_role="Quick Scan",
+        asset_tag=asset_tag,
+        serial_number=serial_number,
+        notes=notes or "Quick scan from room audit.",
+    )
+    comparison = scan_inventory_item(db=db, session_id=session_id, payload=payload)
+    item = comparison.get("item")
+    status = getattr(item, "reconciliation_status", "Unknown - Review")
+    if status == "Present - Unexpected":
+        message = f"Extra/wrong-room device recorded: {cleaned_identifier}. Review update options."
+    elif status == "Duplicate - Review":
+        message = f"Duplicate scan: {cleaned_identifier} was already scanned or checked off."
+    elif status == "Present - Matched":
+        message = f"Found: {cleaned_identifier} matched this room."
+    else:
+        message = f"Device recorded for review: {cleaned_identifier}."
+
+    return {
+        "success": True,
+        "message": message,
+        "matched_expected": False,
+        "item": item,
+        "comparison": comparison,
+        "status": status,
+    }
+
 def reconcile_session(db: Session, session_id: int) -> dict:
     session = get_session(db, session_id)
     if not session:
@@ -1551,3 +1823,54 @@ def _default_mappings() -> list[dict]:
             "notes": None,
         },
     ]
+
+
+def get_last_scanned_item(db: Session, session_id: int) -> InventoryItem | None:
+    """Return the most recently scanned/verified item for a session."""
+    return (
+        db.query(InventoryItem)
+        .filter(InventoryItem.session_id == session_id)
+        .order_by(InventoryItem.created_at.desc(), InventoryItem.id.desc())
+        .first()
+    )
+
+
+def undo_last_scan(db: Session, session_id: int, actor: str | None = None) -> dict:
+    """Delete the most recent local scan/verification row for a room audit.
+
+    This is local-only. It does not write to Google Admin or Incident IQ.
+    It exists for barcode-scanner workflows where accidental double scans happen.
+    """
+    session = get_session(db, session_id)
+    if not session:
+        return {"success": False, "message": "Session not found."}
+    if session.status == "Completed":
+        return {"success": False, "message": "Room is completed. Reopen it before undoing scans."}
+
+    item = get_last_scanned_item(db, session_id)
+    if not item:
+        return {"success": False, "message": "No scanned items found to undo."}
+
+    label = item.asset_tag or item.serial_number or f"scan #{item.id}"
+    device_type = item.device_type
+    asset_tag = item.asset_tag
+    serial_number = item.serial_number
+    reconciliation_status = item.reconciliation_status
+
+    db.delete(item)
+    db.commit()
+
+    _create_audit_log(
+        db=db,
+        actor=actor or settings.default_actor,
+        action="undo_last_scan",
+        session=session,
+        source_system="Local App",
+        result="success",
+        details=f"Undid last scan/verification: {label} ({reconciliation_status}).",
+        device_type=device_type,
+        asset_tag=asset_tag,
+        serial_number=serial_number,
+    )
+
+    return {"success": True, "message": f"Undid last scan: {label}.", "label": label}

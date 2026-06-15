@@ -44,3 +44,71 @@ body {
         font-size: 0.92rem;
     }
 }
+
+.audit-table td,
+.audit-table th {
+    vertical-align: middle;
+}
+
+.audit-check {
+    width: 1.35rem;
+    height: 1.35rem;
+    cursor: pointer;
+}
+
+.audit-table .btn-sm {
+    --bs-btn-padding-y: 0.2rem;
+    --bs-btn-padding-x: 0.45rem;
+}
+
+@media (max-width: 768px) {
+    .display-6 {
+        font-size: 1.65rem;
+    }
+
+    .audit-check {
+        width: 1.5rem;
+        height: 1.5rem;
+    }
+}
+
+.quick-scan-card {
+    border-width: 2px;
+}
+
+.quick-scan-form input.form-control-lg {
+    font-size: 1.25rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+}
+
+.audit-row.d-none {
+    display: none !important;
+}
+
+.btn-group.flex-wrap {
+    flex-wrap: wrap;
+}
+
+/* Update 4: faster room-audit cockpit + CSV-first export workflow */
+.sticky-scan-panel {
+    position: sticky;
+    top: 1rem;
+    z-index: 10;
+}
+
+.room-progress {
+    height: 0.45rem;
+    min-width: 120px;
+}
+
+.export-center-table {
+    max-height: 640px;
+    overflow: auto;
+}
+
+@media (max-width: 1199.98px) {
+    .sticky-scan-panel {
+        position: static;
+    }
+}

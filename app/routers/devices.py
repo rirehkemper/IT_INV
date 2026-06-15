@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.schemas import InventoryItemCreate
-from app.services.inventory_service import get_session, log_scan_error, scan_inventory_item
+from app.services.inventory_service import get_session, log_scan_error, quick_scan_identifier, scan_inventory_item, undo_last_scan
 
 router = APIRouter(prefix="/devices", tags=["devices"])
 
@@ -88,3 +88,76 @@ def scan_device_action(
             **comparison,
         },
     )
+
+
+@router.post("/quick-scan/{session_id}", response_class=HTMLResponse)
+def quick_scan_device_action(
+    session_id: int,
+    identifier: str | None = Form(default=None),
+    identifier_kind: str | None = Form(default="auto"),
+    device_type: str | None = Form(default="Chromebook"),
+    notes: str | None = Form(default=None),
+    db: Session = Depends(get_db),
+):
+    session = get_session(db, session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    try:
+        result = quick_scan_identifier(
+            db=db,
+            session_id=session.id,
+            identifier=identifier,
+            identifier_kind=identifier_kind,
+            device_type=device_type,
+            notes=notes,
+        )
+    except SQLAlchemyError as exc:
+        db.rollback()
+        log_scan_error(
+            db=db,
+            session=session,
+            message=f"Database error while saving quick scan: {exc}",
+            device_type=device_type,
+            asset_tag=identifier,
+            serial_number=identifier,
+        )
+        params = urlencode({"msg": "Quick scan failed due to a database error. Please try again.", "msg_type": "danger"})
+        return RedirectResponse(url=f"/sessions/{session_id}?{params}#quick-scan", status_code=303)
+    except Exception as exc:
+        db.rollback()
+        log_scan_error(
+            db=db,
+            session=session,
+            message=f"Unexpected quick scan error: {exc}",
+            device_type=device_type,
+            asset_tag=identifier,
+            serial_number=identifier,
+        )
+        params = urlencode({"msg": "Quick scan failed unexpectedly. Check the value and try again.", "msg_type": "danger"})
+        return RedirectResponse(url=f"/sessions/{session_id}?{params}#quick-scan", status_code=303)
+
+    msg_type = "success" if result.get("success") and result.get("matched_expected") else "info"
+    if not result.get("success"):
+        msg_type = "warning"
+    elif result.get("status") in {"Unknown - Review", "Duplicate - Review", "Present - Unexpected"}:
+        msg_type = "warning"
+
+    params = urlencode({"msg": result.get("message") or "Quick scan saved.", "msg_type": msg_type})
+    anchor = "#room-checklist" if result.get("matched_expected") else "#quick-scan"
+    return RedirectResponse(url=f"/sessions/{session_id}?{params}{anchor}", status_code=303)
+
+@router.post("/undo-last-scan/{session_id}", response_class=HTMLResponse)
+def undo_last_scan_action(
+    session_id: int,
+    db: Session = Depends(get_db),
+):
+    session = get_session(db, session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    result = undo_last_scan(db=db, session_id=session.id)
+    msg_type = "success" if result.get("success") else "warning"
+    params = urlencode({"msg": result.get("message") or "Undo request finished.", "msg_type": msg_type})
+    return RedirectResponse(url=f"/sessions/{session_id}?{params}#quick-scan", status_code=303)
+
